@@ -4,7 +4,8 @@ import "forklearn/internal/store"
 
 // PageData holds view state for the three-column ForkLearn workspace.
 type PageData struct {
-	CourseTitle string
+	Course      store.Course
+	Courses     []store.Course
 	Roots       []*store.Node
 	ActiveNode  *store.Node
 	Breadcrumbs []*store.Node
@@ -17,7 +18,7 @@ templ Layout(data PageData) {
 		<head>
 			<meta charset="UTF-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-			<title>{ data.CourseTitle } · ForkLearn</title>
+			<title>{ data.Course.Title } · ForkLearn</title>
 			<script>
 				const t = localStorage.getItem('theme');
 				const f = localStorage.getItem('font');
@@ -32,7 +33,7 @@ templ Layout(data PageData) {
 			<script defer src="/static/js/katex.min.js"></script>
 		</head>
 		<body
-			x-data="{ sidebarCollapsed: false, forkOpen: false }"
+			x-data="{ sidebarCollapsed: false, forkOpen: false, importOpen: false }"
 			@open-fork.window="forkOpen = true"
 			@close-fork.window="forkOpen = false"
 		>
@@ -42,7 +43,7 @@ templ Layout(data PageData) {
 			>
 				<aside class="sidebar">
 					<header class="sidebar-header">
-						<h1 class="sidebar-title">{ data.CourseTitle }</h1>
+						<h1 class="sidebar-title">{ data.Course.Title }</h1>
 						<button
 							type="button"
 							class="btn btn--icon"
@@ -52,6 +53,25 @@ templ Layout(data PageData) {
 							◧
 						</button>
 					</header>
+					<div class="course-bar">
+						<select
+							class="course-select"
+							aria-label="切换课程"
+							onchange="if (this.value) window.location.href = '/courses/' + encodeURIComponent(this.value)"
+						>
+							for _, c := range data.Courses {
+								<option value={ c.ID } selected?={ c.ID == data.Course.ID }>{ c.Title }</option>
+							}
+						</select>
+						<button
+							type="button"
+							class="btn btn--ghost"
+							title="新建课程或导入学习资料"
+							@click="importOpen = true"
+						>
+							+ 导入
+						</button>
+					</div>
 					<nav id="learning-tree" class="sidebar-scroll" aria-label="学习树大纲">
 						@Tree(data.Roots, activeID(data.ActiveNode))
 					</nav>
@@ -73,7 +93,7 @@ templ Layout(data PageData) {
 								大纲
 							</button>
 							<div id="breadcrumb" class="breadcrumb">
-								@Breadcrumb(data.CourseTitle, data.Breadcrumbs)
+								@Breadcrumb(data.Course.Title, data.Breadcrumbs)
 							</div>
 						</div>
 						<div class="topbar-group">
@@ -107,9 +127,114 @@ templ Layout(data PageData) {
 					</div>
 				</main>
 				<aside id="fork-panel" class="fork-panel" x-show="forkOpen" x-cloak>
-					@ForkPanel(data.ForkNode, data.ActiveNode)
+					@ForkPanel(data.ForkNode, data.ActiveNode, false)
 				</aside>
 			</div>
+
+			<div
+				class="modal-backdrop"
+				x-show="importOpen"
+				x-cloak
+				@keydown.escape.window="importOpen = false"
+				@click.self="importOpen = false"
+			>
+				<section class="modal-sheet" role="dialog" aria-modal="true" aria-label="新建课程并导入资料">
+					<header class="modal-header">
+						<span>新建课程与导入学习资料</span>
+						<button type="button" class="btn btn--ghost" @click="importOpen = false">关闭</button>
+					</header>
+					<form class="modal-form" method="post" action="/courses" enctype="multipart/form-data">
+						<label class="field-label">
+							<span>课程名称</span>
+							<input type="text" name="title" class="field-input" placeholder="例如：编译原理 · 词法与语法分析" required/>
+						</label>
+						<label class="field-label">
+							<span>课程简介（可选）</span>
+							<input type="text" name="description" class="field-input" placeholder="简述学习目标或教材来源"/>
+						</label>
+						<div class="field-row">
+							<label class="field-label" style="flex: 1;">
+								<span>导入资料文件（MD / PDF / PPTX / DOCX，可选）</span>
+								<input type="file" name="material" class="field-input" accept=".md,.markdown,.pdf,.pptx,.docx,.txt"/>
+							</label>
+							<label class="field-label" style="width: 150px;">
+								<span>解析引擎</span>
+								<select name="tool" class="field-input">
+									<option value="markitdown">MarkItDown</option>
+									<option value="mineru">MinerU（公式）</option>
+								</select>
+							</label>
+						</div>
+						<label class="field-label">
+							<span>或直接粘贴 Markdown 课程大纲 / 讲义（按 # / ## 自动切分主干章节）</span>
+							<textarea name="markdown" class="composer-input" rows="6" placeholder="# 第一章 概述&#10;内容...&#10;&#10;## 1.1 核心定义&#10;内容..."></textarea>
+						</label>
+						<div class="modal-footer">
+							<span class="tree-meta">资料将隔离保存在 workspaces/course_&#123;id&#125;/docs/</span>
+							<button type="submit" class="btn btn--primary">创建课程并生成主干</button>
+						</div>
+					</form>
+				</section>
+			</div>
+
+			<script>
+				(function () {
+					function renderMathIn(root) {
+						if (!window.katex || !root) return;
+						const targets = root.matches && root.matches('.prose') ? [root] : root.querySelectorAll('.prose');
+						targets.forEach((el) => {
+							if (el.dataset.katexDone === el.textContent.length.toString()) return;
+							const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+								acceptNode(node) {
+									if (!node.parentElement) return NodeFilter.FILTER_REJECT;
+									const tag = node.parentElement.tagName;
+									if (tag === 'CODE' || tag === 'PRE' || tag === 'SCRIPT' || tag === 'STYLE') {
+										return NodeFilter.FILTER_REJECT;
+									}
+									return node.nodeValue && node.nodeValue.includes('$')
+										? NodeFilter.FILTER_ACCEPT
+										: NodeFilter.FILTER_REJECT;
+								}
+							});
+							const textNodes = [];
+							let cur;
+							while ((cur = walker.nextNode())) textNodes.push(cur);
+							textNodes.forEach((node) => {
+								const raw = node.nodeValue;
+								const parts = raw.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g);
+								if (parts.length <= 1) return;
+								const frag = document.createDocumentFragment();
+								parts.forEach((part) => {
+									if (part.startsWith('$$') && part.endsWith('$$') && part.length > 4) {
+										const span = document.createElement('span');
+										try {
+											window.katex.render(part.slice(2, -2).trim(), span, { displayMode: true, throwOnError: false });
+										} catch (_) {
+											span.textContent = part;
+										}
+										frag.appendChild(span);
+									} else if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
+										const span = document.createElement('span');
+										try {
+											window.katex.render(part.slice(1, -1).trim(), span, { displayMode: false, throwOnError: false });
+										} catch (_) {
+											span.textContent = part;
+										}
+										frag.appendChild(span);
+									} else if (part) {
+										frag.appendChild(document.createTextNode(part));
+									}
+								});
+								node.parentNode.replaceChild(frag, node);
+							});
+							el.dataset.katexDone = el.textContent.length.toString();
+						});
+					}
+					document.addEventListener('DOMContentLoaded', () => renderMathIn(document.body));
+					document.body.addEventListener('htmx:afterSwap', (e) => renderMathIn(e.target));
+					document.body.addEventListener('htmx:sseMessage', (e) => renderMathIn(e.target));
+				})();
+			</script>
 		</body>
 	</html>
 }

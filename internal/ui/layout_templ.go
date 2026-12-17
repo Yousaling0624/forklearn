@@ -13,7 +13,8 @@ import "forklearn/internal/store"
 
 // PageData holds view state for the three-column ForkLearn workspace.
 type PageData struct {
-	CourseTitle string
+	Course      store.Course
+	Courses     []store.Course
 	Roots       []*store.Node
 	ActiveNode  *store.Node
 	Breadcrumbs []*store.Node
@@ -42,28 +43,74 @@ func Layout(data PageData) templ.Component {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var2 string
-		templ_7745c5c3_Var2, templ_7745c5c3_Err = templ.JoinStringErrs(data.CourseTitle)
+		templ_7745c5c3_Var2, templ_7745c5c3_Err = templ.JoinStringErrs(data.Course.Title)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 20, Col: 28}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 21, Col: 29}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var2))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, " · ForkLearn</title><script>\n\t\t\t\tconst t = localStorage.getItem('theme');\n\t\t\t\tconst f = localStorage.getItem('font');\n\t\t\t\tif (t) document.documentElement.dataset.theme = t;\n\t\t\t\tif (f) document.documentElement.dataset.font = f;\n\t\t\t</script><link rel=\"stylesheet\" href=\"/static/css/katex.min.css\"><link rel=\"stylesheet\" href=\"/static/css/app.css\"><script defer src=\"/static/js/htmx.min.js\"></script><script defer src=\"/static/js/htmx-ext-sse.js\"></script><script defer src=\"/static/js/alpine.min.js\"></script><script defer src=\"/static/js/katex.min.js\"></script></head><body x-data=\"{ sidebarCollapsed: false, forkOpen: false }\" @open-fork.window=\"forkOpen = true\" @close-fork.window=\"forkOpen = false\"><div class=\"app-shell\" :class=\"{ 'is-sidebar-collapsed': sidebarCollapsed, 'has-fork-panel': forkOpen }\"><aside class=\"sidebar\"><header class=\"sidebar-header\"><h1 class=\"sidebar-title\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, " · ForkLearn</title><script>\n\t\t\t\tconst t = localStorage.getItem('theme');\n\t\t\t\tconst f = localStorage.getItem('font');\n\t\t\t\tif (t) document.documentElement.dataset.theme = t;\n\t\t\t\tif (f) document.documentElement.dataset.font = f;\n\t\t\t</script><link rel=\"stylesheet\" href=\"/static/css/katex.min.css\"><link rel=\"stylesheet\" href=\"/static/css/app.css\"><script defer src=\"/static/js/htmx.min.js\"></script><script defer src=\"/static/js/htmx-ext-sse.js\"></script><script defer src=\"/static/js/alpine.min.js\"></script><script defer src=\"/static/js/katex.min.js\"></script></head><body x-data=\"{ sidebarCollapsed: false, forkOpen: false, importOpen: false }\" @open-fork.window=\"forkOpen = true\" @close-fork.window=\"forkOpen = false\"><div class=\"app-shell\" :class=\"{ 'is-sidebar-collapsed': sidebarCollapsed, 'has-fork-panel': forkOpen }\"><aside class=\"sidebar\"><header class=\"sidebar-header\"><h1 class=\"sidebar-title\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var3 string
-		templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.JoinStringErrs(data.CourseTitle)
+		templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.JoinStringErrs(data.Course.Title)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 45, Col: 50}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 46, Col: 51}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var3))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "</h1><button type=\"button\" class=\"btn btn--icon\" title=\"收起侧边栏\" @click=\"sidebarCollapsed = !sidebarCollapsed\">◧</button></header><nav id=\"learning-tree\" class=\"sidebar-scroll\" aria-label=\"学习树大纲\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "</h1><button type=\"button\" class=\"btn btn--icon\" title=\"收起侧边栏\" @click=\"sidebarCollapsed = !sidebarCollapsed\">◧</button></header><div class=\"course-bar\"><select class=\"course-select\" aria-label=\"切换课程\" onchange=\"if (this.value) window.location.href = '/courses/' + encodeURIComponent(this.value)\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		for _, c := range data.Courses {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<option value=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var4 string
+			templ_7745c5c3_Var4, templ_7745c5c3_Err = templruntime.NewAttributeExpression(c.ID).Resolve(ctx)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 63, Col: 28}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var4)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			if c.ID == data.Course.ID {
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, " selected")
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, ">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var5 string
+			templ_7745c5c3_Var5, templ_7745c5c3_Err = templ.JoinStringErrs(c.Title)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 63, Col: 77}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var5))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "</option>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</select> <button type=\"button\" class=\"btn btn--ghost\" title=\"新建课程或导入学习资料\" @click=\"importOpen = true\">+ 导入</button></div><nav id=\"learning-tree\" class=\"sidebar-scroll\" aria-label=\"学习树大纲\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -71,15 +118,15 @@ func Layout(data PageData) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "</nav><footer class=\"sidebar-footer\"><span>ForkLearn</span> <span class=\"tabular\">Local-First</span></footer></aside><main class=\"workspace\"><header class=\"topbar\"><div class=\"topbar-group\"><button type=\"button\" class=\"btn btn--ghost\" x-show=\"sidebarCollapsed\" x-cloak @click=\"sidebarCollapsed = false\">大纲</button><div id=\"breadcrumb\" class=\"breadcrumb\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "</nav><footer class=\"sidebar-footer\"><span>ForkLearn</span> <span class=\"tabular\">Local-First</span></footer></aside><main class=\"workspace\"><header class=\"topbar\"><div class=\"topbar-group\"><button type=\"button\" class=\"btn btn--ghost\" x-show=\"sidebarCollapsed\" x-cloak @click=\"sidebarCollapsed = false\">大纲</button><div id=\"breadcrumb\" class=\"breadcrumb\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = Breadcrumb(data.CourseTitle, data.Breadcrumbs).Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = Breadcrumb(data.Course.Title, data.Breadcrumbs).Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "</div></div><div class=\"topbar-group\"><button type=\"button\" class=\"btn btn--ghost\" @click=\"const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t);\">纸白 / 深色</button> <button type=\"button\" class=\"btn btn--ghost\" @click=\"const f = document.documentElement.dataset.font === 'serif' ? 'sans' : 'serif'; document.documentElement.dataset.font = f; localStorage.setItem('font', f);\">衬线 / 黑体</button> <button type=\"button\" class=\"btn btn--fork\" @click=\"forkOpen = !forkOpen\">Fork 面板</button></div></header><div class=\"reader-scroll\"><article id=\"reader\" class=\"reader-container\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "</div></div><div class=\"topbar-group\"><button type=\"button\" class=\"btn btn--ghost\" @click=\"const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t);\">纸白 / 深色</button> <button type=\"button\" class=\"btn btn--ghost\" @click=\"const f = document.documentElement.dataset.font === 'serif' ? 'sans' : 'serif'; document.documentElement.dataset.font = f; localStorage.setItem('font', f);\">衬线 / 黑体</button> <button type=\"button\" class=\"btn btn--fork\" @click=\"forkOpen = !forkOpen\">Fork 面板</button></div></header><div class=\"reader-scroll\"><article id=\"reader\" class=\"reader-container\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -87,15 +134,15 @@ func Layout(data PageData) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "</article></div></main><aside id=\"fork-panel\" class=\"fork-panel\" x-show=\"forkOpen\" x-cloak>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "</article></div></main><aside id=\"fork-panel\" class=\"fork-panel\" x-show=\"forkOpen\" x-cloak>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = ForkPanel(data.ForkNode, data.ActiveNode).Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = ForkPanel(data.ForkNode, data.ActiveNode, false).Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "</aside></div></body></html>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</aside></div><div class=\"modal-backdrop\" x-show=\"importOpen\" x-cloak @keydown.escape.window=\"importOpen = false\" @click.self=\"importOpen = false\"><section class=\"modal-sheet\" role=\"dialog\" aria-modal=\"true\" aria-label=\"新建课程并导入资料\"><header class=\"modal-header\"><span>新建课程与导入学习资料</span> <button type=\"button\" class=\"btn btn--ghost\" @click=\"importOpen = false\">关闭</button></header><form class=\"modal-form\" method=\"post\" action=\"/courses\" enctype=\"multipart/form-data\"><label class=\"field-label\"><span>课程名称</span> <input type=\"text\" name=\"title\" class=\"field-input\" placeholder=\"例如：编译原理 · 词法与语法分析\" required></label> <label class=\"field-label\"><span>课程简介（可选）</span> <input type=\"text\" name=\"description\" class=\"field-input\" placeholder=\"简述学习目标或教材来源\"></label><div class=\"field-row\"><label class=\"field-label\" style=\"flex: 1;\"><span>导入资料文件（MD / PDF / PPTX / DOCX，可选）</span> <input type=\"file\" name=\"material\" class=\"field-input\" accept=\".md,.markdown,.pdf,.pptx,.docx,.txt\"></label> <label class=\"field-label\" style=\"width: 150px;\"><span>解析引擎</span> <select name=\"tool\" class=\"field-input\"><option value=\"markitdown\">MarkItDown</option> <option value=\"mineru\">MinerU（公式）</option></select></label></div><label class=\"field-label\"><span>或直接粘贴 Markdown 课程大纲 / 讲义（按 # / ## 自动切分主干章节）</span> <textarea name=\"markdown\" class=\"composer-input\" rows=\"6\" placeholder=\"# 第一章 概述&#10;内容...&#10;&#10;## 1.1 核心定义&#10;内容...\"></textarea></label><div class=\"modal-footer\"><span class=\"tree-meta\">资料将隔离保存在 workspaces/course_&#123;id&#125;/docs/</span> <button type=\"submit\" class=\"btn btn--primary\">创建课程并生成主干</button></div></form></section></div><script>\n\t\t\t\t(function () {\n\t\t\t\t\tfunction renderMathIn(root) {\n\t\t\t\t\t\tif (!window.katex || !root) return;\n\t\t\t\t\t\tconst targets = root.matches && root.matches('.prose') ? [root] : root.querySelectorAll('.prose');\n\t\t\t\t\t\ttargets.forEach((el) => {\n\t\t\t\t\t\t\tif (el.dataset.katexDone === el.textContent.length.toString()) return;\n\t\t\t\t\t\t\tconst walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {\n\t\t\t\t\t\t\t\tacceptNode(node) {\n\t\t\t\t\t\t\t\t\tif (!node.parentElement) return NodeFilter.FILTER_REJECT;\n\t\t\t\t\t\t\t\t\tconst tag = node.parentElement.tagName;\n\t\t\t\t\t\t\t\t\tif (tag === 'CODE' || tag === 'PRE' || tag === 'SCRIPT' || tag === 'STYLE') {\n\t\t\t\t\t\t\t\t\t\treturn NodeFilter.FILTER_REJECT;\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\treturn node.nodeValue && node.nodeValue.includes('$')\n\t\t\t\t\t\t\t\t\t\t? NodeFilter.FILTER_ACCEPT\n\t\t\t\t\t\t\t\t\t\t: NodeFilter.FILTER_REJECT;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\tconst textNodes = [];\n\t\t\t\t\t\t\tlet cur;\n\t\t\t\t\t\t\twhile ((cur = walker.nextNode())) textNodes.push(cur);\n\t\t\t\t\t\t\ttextNodes.forEach((node) => {\n\t\t\t\t\t\t\t\tconst raw = node.nodeValue;\n\t\t\t\t\t\t\t\tconst parts = raw.split(/(\\$\\$[\\s\\S]+?\\$\\$|\\$[^$\\n]+?\\$)/g);\n\t\t\t\t\t\t\t\tif (parts.length <= 1) return;\n\t\t\t\t\t\t\t\tconst frag = document.createDocumentFragment();\n\t\t\t\t\t\t\t\tparts.forEach((part) => {\n\t\t\t\t\t\t\t\t\tif (part.startsWith('$$') && part.endsWith('$$') && part.length > 4) {\n\t\t\t\t\t\t\t\t\t\tconst span = document.createElement('span');\n\t\t\t\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\t\t\t\twindow.katex.render(part.slice(2, -2).trim(), span, { displayMode: true, throwOnError: false });\n\t\t\t\t\t\t\t\t\t\t} catch (_) {\n\t\t\t\t\t\t\t\t\t\t\tspan.textContent = part;\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tfrag.appendChild(span);\n\t\t\t\t\t\t\t\t\t} else if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {\n\t\t\t\t\t\t\t\t\t\tconst span = document.createElement('span');\n\t\t\t\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\t\t\t\twindow.katex.render(part.slice(1, -1).trim(), span, { displayMode: false, throwOnError: false });\n\t\t\t\t\t\t\t\t\t\t} catch (_) {\n\t\t\t\t\t\t\t\t\t\t\tspan.textContent = part;\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tfrag.appendChild(span);\n\t\t\t\t\t\t\t\t\t} else if (part) {\n\t\t\t\t\t\t\t\t\t\tfrag.appendChild(document.createTextNode(part));\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t\tnode.parentNode.replaceChild(frag, node);\n\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\tel.dataset.katexDone = el.textContent.length.toString();\n\t\t\t\t\t\t});\n\t\t\t\t\t}\n\t\t\t\t\tdocument.addEventListener('DOMContentLoaded', () => renderMathIn(document.body));\n\t\t\t\t\tdocument.body.addEventListener('htmx:afterSwap', (e) => renderMathIn(e.target));\n\t\t\t\t\tdocument.body.addEventListener('htmx:sseMessage', (e) => renderMathIn(e.target));\n\t\t\t\t})();\n\t\t\t</script></body></html>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -120,61 +167,61 @@ func Breadcrumb(courseTitle string, path []*store.Node) templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "<span>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "<span>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var5 string
-		templ_7745c5c3_Var5, templ_7745c5c3_Err = templ.JoinStringErrs(courseTitle)
+		var templ_7745c5c3_Var7 string
+		templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.JoinStringErrs(courseTitle)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 118, Col: 20}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 243, Col: 20}
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var5))
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var7))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</span> ")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "</span> ")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		for i, n := range path {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<span class=\"breadcrumb-sep\">/</span> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "<span class=\"breadcrumb-sep\">/</span> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			if i == len(path)-1 {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "<span class=\"breadcrumb-current\">")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "<span class=\"breadcrumb-current\">")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				var templ_7745c5c3_Var6 string
-				templ_7745c5c3_Var6, templ_7745c5c3_Err = templ.JoinStringErrs(n.Title)
+				var templ_7745c5c3_Var8 string
+				templ_7745c5c3_Var8, templ_7745c5c3_Err = templ.JoinStringErrs(n.Title)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 122, Col: 45}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 247, Col: 45}
 				}
-				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var6))
+				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var8))
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "</span>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "</span>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 			} else {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "<span>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "<span>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				var templ_7745c5c3_Var7 string
-				templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.JoinStringErrs(n.Title)
+				var templ_7745c5c3_Var9 string
+				templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.JoinStringErrs(n.Title)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 124, Col: 18}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 249, Col: 18}
 				}
-				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var7))
+				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var9))
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "</span>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "</span>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -201,20 +248,20 @@ func ErrorNotice(message string) templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "<div class=\"branch-summary\" role=\"alert\"><span class=\"branch-summary-label\">操作提示</span><p>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "<div class=\"branch-summary\" role=\"alert\"><span class=\"branch-summary-label\">操作提示</span><p>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var9 string
-		templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.JoinStringErrs(message)
+		var templ_7745c5c3_Var11 string
+		templ_7745c5c3_Var11, templ_7745c5c3_Err = templ.JoinStringErrs(message)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 132, Col: 14}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/layout.templ`, Line: 257, Col: 14}
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var9))
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var11))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "</p></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 22, "</p></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

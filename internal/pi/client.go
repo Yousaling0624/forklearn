@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -21,6 +22,8 @@ type Event struct {
 	Delta    string          `json:"delta,omitempty"`
 	ToolName string          `json:"toolName,omitempty"`
 	EntryID  string          `json:"entryId,omitempty"`
+	Summary  string          `json:"summary,omitempty"`
+	Error    string          `json:"error,omitempty"`
 	Raw      json.RawMessage `json:"-"`
 }
 
@@ -50,6 +53,9 @@ func Start(parentCtx context.Context, courseWorkDir string) (*Client, error) {
 	}
 
 	docsDir := filepath.Join(courseWorkDir, "docs")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create pi docs dir %s: %w", docsDir, err)
+	}
 	sessionPath := filepath.Join(courseWorkDir, "session.jsonl")
 
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -143,6 +149,14 @@ func (c *Client) Send(cmd Command) error {
 func (c *Client) SwitchBranch(entryID string) error {
 	if err := c.Send(Command{Type: "navigate_tree", EntryID: entryID}); err != nil {
 		return fmt.Errorf("switch pi branch %s: %w", entryID, err)
+	}
+	return nil
+}
+
+// RequestBranchSummary asks Pi to summarize a branch when returning to the trunk.
+func (c *Client) RequestBranchSummary(entryID string) error {
+	if err := c.Send(Command{Type: "branch_summary", EntryID: entryID}); err != nil {
+		return fmt.Errorf("request pi branch summary %s: %w", entryID, err)
 	}
 	return nil
 }

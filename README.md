@@ -37,18 +37,24 @@ forklearn/
 
 ### 环境要求
 
-- Go 1.27+
+- Go 1.27.3+（MyGo 依赖要求；Windows 下需系统自带 WebView2 Runtime，Windows 11 默认内置）
 - `templ` CLI（修改 `.templ` 文件时重新生成代码：`go install github.com/a-h/templ/cmd/templ@latest`）
 - 可选运行依赖：`pi`（底层 RPC 推理引擎）、`markitdown` / `mineru`（外部资料转 Markdown）
 
 ### 本地运行
 
 ```bash
-# 重新生成 templ 组件（仅在修改 .templ 后需要）
-templ generate
+# 重新生成 templ 组件（仅在修改 .templ 后需要，无需全局安装 templ）
+go tool templ generate
 
-# 启动本地服务（默认监听随机空闲端口，可用 -addr 指定端口）
-go run . -addr 127.0.0.1:8080
+# 默认桌面模式：启动本地 127.0.0.1:0 HTTP 服务并拉起 MyGo WebView 桌面窗口
+go run .
+
+# 纯 Web / 无头模式（不拉起桌面窗口，便于浏览器调试）
+go run . -headless -addr 127.0.0.1:8080
+
+# 编译为单文件桌面程序（Windows 隐藏控制台窗口可加 -ldflags "-H=windowsgui"）
+go build -ldflags "-H=windowsgui" -o forklearn.exe .
 
 # 运行测试
 go test ./...

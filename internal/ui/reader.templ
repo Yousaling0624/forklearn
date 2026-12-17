@@ -13,6 +13,10 @@ templ Reader(node *store.Node) {
 			<span class="tabular">NODE #{ node.ID }</span>
 			<span>·</span>
 			<span>{ string(node.NodeType) }</span>
+			if node.IsDone {
+				<span>·</span>
+				<span style="color: var(--color-done);">已完成</span>
+			}
 		</div>
 		<div class="prose">
 			@RenderMarkdown(node.ContentMD)
@@ -38,7 +42,11 @@ templ Reader(node *store.Node) {
 				hx-target="#learning-tree"
 				hx-swap="innerHTML"
 			>
-				标记已学并继续主干
+				if node.IsDone {
+					✓ 已标记完成（再次点击取消）
+				} else {
+					标记已学并继续主干
+				}
 			</button>
 		</div>
 	}
