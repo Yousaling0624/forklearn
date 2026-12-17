@@ -1,0 +1,1128 @@
+﻿/* ==========================================================================
+   Learning Tree · 极简阅读器风原生 CSS 基础文件
+   适用于: MyGo (WebView) + Go templ + HTMX + Alpine.js + goldmark + KaTeX
+   原则: 零阴影 / 零渐变 / 1px 细线 / 暖纸白与暖炭黑 / 排版即界面
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. 设计令牌（Design Tokens）
+   -------------------------------------------------------------------------- */
+:root {
+  color-scheme: light;
+
+  /* 表面色（暖纸白系列） */
+  --bg-canvas: #faf8f4;        /* 主阅读纸面 */
+  --bg-sidebar: #f2efe8;       /* 左侧学习树底色，比正文略沉半度 */
+  --bg-subtle: #f1eee7;        /* 行内代码、代码块、提示块底色 */
+  --bg-hover: #e9e4d9;         /* 悬停淡墨底 */
+  --bg-active: #e2dcd0;        /* 当前选中节点底色 */
+  --bg-fork: #f6f1eb;          /* Fork 分支对话区底色（微暖区分） */
+
+  /* 边框与分割线 */
+  --border: #e1dbd0;
+  --border-strong: #cbc4b6;
+  --border-soft: #ebe6dc;
+
+  /* 文字色（暖炭黑，避免刺眼纯黑） */
+  --text-primary: #1f1e1b;
+  --text-secondary: #5a554c;
+  --text-muted: #847e73;
+  --text-inverse: #faf8f4;
+
+  /* 克制语义色：主干用墨青，Fork 分支用赭石 */
+  --accent-trunk: #2c5263;
+  --accent-trunk-soft: #e6edf0;
+  --accent-fork: #9a5232;
+  --accent-fork-soft: #f3e8e2;
+  --accent-fork-line: #c9a18e;
+
+  /* 学习树连接线 */
+  --tree-line: #cec7b9;
+  --tree-line-active: #2c5263;
+
+  /* 状态色 */
+  --color-done: #4a6b54;
+  --color-danger: #9e3f3a;
+  --focus-ring: #2c5263;
+
+  /* 滚动条 */
+  --scrollbar-thumb: #d2ccc0;
+  --scrollbar-thumb-hover: #b8b0a1;
+
+  /* 字体栈：中英文混排 */
+  --font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont,
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Source Han Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+
+  --font-serif: "Newsreader", "Charter", "Iowan Old Style", Georgia,
+    "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC",
+    "SimSun", serif;
+
+  --font-mono: "JetBrains Mono", "SF Mono", "Maple Mono", "Cascadia Code",
+    ui-monospace, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+
+  /* 正文字体默认无衬线，切换 [data-font="serif"] 即刻变为书籍衬线 */
+  --font-reading: var(--font-sans);
+
+  /* 字号与阅读尺度 */
+  --text-xs: 0.75rem;          /* 12px */
+  --text-sm: 0.84375rem;       /* 13.5px */
+  --text-base: 0.96875rem;     /* 15.5px：桌面端中文长阅读甜点字号 */
+  --reading-max: 70ch;         /* 正文舒适行宽 */
+  --reading-line-height: 1.8;  /* 中文方块字满框，行高需比纯英文更松 */
+
+  /* 布局尺寸 */
+  --sidebar-width: 280px;
+  --fork-panel-width: 390px;
+  --topbar-height: 44px;
+
+  /* 纸面克制圆角 */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  /* 学习树几何参数（用于精确对齐横线刻度） */
+  --tree-tick-y: 15px;         /* = padding-top(5px) + line-height(20px)/2 */
+  --tree-indent: 18px;
+}
+
+/* 跟随系统深色模式（未被手动指定为 light 时生效） */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    /* 暖炭黑系列（避开偏蓝的冷黑 SaaS 感） */
+    --bg-canvas: #181715;
+    --bg-sidebar: #131210;
+    --bg-subtle: #21201d;
+    --bg-hover: #292723;
+    --bg-active: #302d28;
+    --bg-fork: #1f1b18;
+
+    --border: #2e2b26;
+    --border-strong: #403c35;
+    --border-soft: #24221e;
+
+    --text-primary: #e6e1d7;
+    --text-secondary: #a49d90;
+    --text-muted: #767065;
+    --text-inverse: #181715;
+
+    --accent-trunk: #7ca4b5;
+    --accent-trunk-soft: #202c31;
+    --accent-fork: #cf8c63;
+    --accent-fork-soft: #2e231c;
+    --accent-fork-line: #7a5844;
+
+    --tree-line: #39352e;
+    --tree-line-active: #7ca4b5;
+
+    --color-done: #78a384;
+    --color-danger: #cf726b;
+    --focus-ring: #7ca4b5;
+
+    --scrollbar-thumb: #3b3730;
+    --scrollbar-thumb-hover: #514c43;
+  }
+}
+
+/* 手动切换深色模式（Alpine.js 写入 documentElement.dataset.theme = 'dark'） */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #181715;
+  --bg-sidebar: #131210;
+  --bg-subtle: #21201d;
+  --bg-hover: #292723;
+  --bg-active: #302d28;
+  --bg-fork: #1f1b18;
+
+  --border: #2e2b26;
+  --border-strong: #403c35;
+  --border-soft: #24221e;
+
+  --text-primary: #e6e1d7;
+  --text-secondary: #a49d90;
+  --text-muted: #767065;
+  --text-inverse: #181715;
+
+  --accent-trunk: #7ca4b5;
+  --accent-trunk-soft: #202c31;
+  --accent-fork: #cf8c63;
+  --accent-fork-soft: #2e231c;
+  --accent-fork-line: #7a5844;
+
+  --tree-line: #39352e;
+  --tree-line-active: #7ca4b5;
+
+  --color-done: #78a384;
+  --color-danger: #cf726b;
+  --focus-ring: #7ca4b5;
+
+  --scrollbar-thumb: #3b3730;
+  --scrollbar-thumb-hover: #514c43;
+}
+
+/* 阅读衬线字体模式开关 */
+:root[data-font="serif"] {
+  --font-reading: var(--font-serif);
+}
+
+/* --------------------------------------------------------------------------
+   2. 基础重置与全局质感
+   -------------------------------------------------------------------------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.5;
+  color: var(--text-primary);
+  background-color: var(--bg-canvas);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+
+/* Alpine.js 防止初始化闪烁 */
+[x-cloak] {
+  display: none !important;
+}
+
+::selection {
+  background-color: var(--accent-trunk-soft);
+  color: var(--text-primary);
+}
+
+/* 仅键盘导航显示克制轮廓框，不滥用光晕阴影 */
+:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* 细窄静默滚动条 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+/* 等宽数字，章节编号与进度对齐 */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+   3. 桌面应用骨架（左侧大纲树 + 中间阅读纸面 + 可选右侧 Fork 面板）
+   -------------------------------------------------------------------------- */
+.app-shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+}
+
+.app-shell.is-sidebar-collapsed {
+  grid-template-columns: 0px minmax(0, 1fr);
+}
+
+.app-shell.has-fork-panel {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--fork-panel-width);
+}
+
+.app-shell.is-sidebar-collapsed.has-fork-panel {
+  grid-template-columns: 0px minmax(0, 1fr) var(--fork-panel-width);
+}
+
+/* 左侧栏：学习树 */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  background-color: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+}
+
+.app-shell.is-sidebar-collapsed .sidebar {
+  border-right: none;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--topbar-height);
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.sidebar-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 10px 28px;
+}
+
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+/* 中央主区 */
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--bg-canvas);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--topbar-height);
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
+}
+
+.topbar-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 面包屑：展示当前所在节点回溯路径（如 第 3 章 / Fork: 为什么需要 NFA） */
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.breadcrumb-sep {
+  color: var(--border-strong);
+  user-select: none;
+}
+
+.breadcrumb-current {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.reader-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 36px 32px 96px;
+}
+
+.reader-container {
+  width: 100%;
+  max-width: var(--reading-max);
+  margin: 0 auto;
+}
+
+/* 右侧 Fork 分支答疑面板（按需展开） */
+.fork-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--bg-fork);
+  border-left: 1px solid var(--border);
+}
+
+.fork-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--topbar-height);
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-xs);
+  color: var(--accent-fork);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.fork-panel-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 16px 24px;
+}
+
+.fork-panel-composer {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  background-color: var(--bg-fork);
+  flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------------------
+   4. 学习树大纲与连接线（核心视觉模块）
+   -------------------------------------------------------------------------- */
+.tree,
+.tree-children {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* 顶层学习主干节点：左留 20px 放主干圆点与贯通竖线 */
+.tree-node--root {
+  position: relative;
+  padding-left: 20px;
+}
+
+/* 主干贯通竖线 */
+.tree-node--root::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background-color: var(--tree-line);
+}
+
+/* 首章竖线从圆点起，末章竖线止于圆点；单章隐藏竖线 */
+.tree-node--root:first-child::before {
+  top: var(--tree-tick-y);
+}
+
+.tree-node--root:last-child::before {
+  bottom: auto;
+  height: var(--tree-tick-y);
+}
+
+.tree-node--root:only-child::before {
+  display: none;
+}
+
+/* 主干章节锚点圆点 */
+.tree-node--root::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: calc(var(--tree-tick-y) - 3.5px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--bg-sidebar);
+  border: 1.5px solid var(--border-strong);
+  z-index: 1;
+}
+
+.tree-node--root.is-done::after {
+  background-color: var(--color-done);
+  border-color: var(--color-done);
+}
+
+.tree-node--root.is-active::after,
+.tree-node--root.is-on-path::after {
+  background-color: var(--accent-trunk);
+  border-color: var(--accent-trunk);
+}
+
+/* 嵌套子节点（章节小节 / Fork 分支） */
+.tree-children {
+  position: relative;
+  margin: 1px 0 6px 0;
+  padding-left: var(--tree-indent);
+}
+
+.tree-children > .tree-node {
+  position: relative;
+}
+
+/* 嵌套竖向引导线 */
+.tree-children > .tree-node::before {
+  content: "";
+  position: absolute;
+  left: -11px;
+  top: -2px;
+  bottom: 0;
+  width: 0;
+  border-left: 1px solid var(--tree-line);
+}
+
+/* 嵌套末项截断竖线，避免悬空尾巴 */
+.tree-children > .tree-node:last-child::before {
+  bottom: auto;
+  height: calc(var(--tree-tick-y) + 2px);
+}
+
+/* 横向折线刻度 */
+.tree-children > .tree-node::after {
+  content: "";
+  position: absolute;
+  left: -11px;
+  top: var(--tree-tick-y);
+  width: 8px;
+  height: 0;
+  border-top: 1px solid var(--tree-line);
+}
+
+/* Fork 分支节点：采用虚线 + 赭石色线，一眼区分主干与岔路 */
+.tree-children > .tree-node--fork::before,
+.tree-children > .tree-node--fork::after {
+  border-color: var(--accent-fork-line);
+  border-style: dashed;
+}
+
+/* 节点在当前回溯路径上时高亮连接线 */
+.tree-children > .tree-node.is-on-path::before,
+.tree-children > .tree-node.is-on-path::after {
+  border-color: var(--tree-line-active);
+}
+
+/* 单个节点行 */
+.tree-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text-secondary);
+  text-decoration: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.tree-row:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.tree-node--root > .tree-row {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.tree-node--fork > .tree-row {
+  color: var(--text-secondary);
+}
+
+.tree-node--fork > .tree-row:hover {
+  color: var(--accent-fork);
+  background-color: var(--accent-fork-soft);
+}
+
+/* 选中态 */
+.tree-node.is-active > .tree-row {
+  background-color: var(--bg-active);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.tree-node--fork.is-active > .tree-row {
+  background-color: var(--accent-fork-soft);
+  color: var(--accent-fork);
+  border-color: var(--accent-fork-line);
+}
+
+/* 折叠箭头按钮 */
+.tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 16px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 1;
+  transition: transform 140ms ease, color 120ms ease;
+}
+
+.tree-toggle:hover {
+  color: var(--text-primary);
+}
+
+.tree-toggle[aria-expanded="true"] {
+  transform: rotate(90deg);
+}
+
+.tree-index {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 20px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tree-fork-glyph {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--accent-fork);
+  user-select: none;
+}
+
+/* 固定 20px 首行行高，保证连接线横刻度精确居中 */
+.tree-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+/* 书签 / 分支计数小标签 */
+.tree-meta {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 20px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+   5. 阅读正文排版（适配 goldmark + KaTeX，无装饰出版级克制风）
+   -------------------------------------------------------------------------- */
+.prose {
+  font-family: var(--font-reading);
+  font-size: var(--text-base);
+  line-height: var(--reading-line-height);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.prose > :first-child {
+  margin-top: 0;
+}
+
+.prose > :last-child {
+  margin-bottom: 0;
+}
+
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4 {
+  font-family: var(--font-sans);
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+:root[data-font="serif"] .prose h1,
+:root[data-font="serif"] .prose h2 {
+  font-family: var(--font-serif);
+  font-weight: 700;
+}
+
+.prose h1 {
+  margin: 0 0 0.7em;
+  font-size: 1.75rem;
+  padding-bottom: 0.45em;
+  border-bottom: 1px solid var(--border);
+}
+
+.prose h2 {
+  margin: 2em 0 0.65em;
+  font-size: 1.3rem;
+}
+
+.prose h3 {
+  margin: 1.5em 0 0.5em;
+  font-size: 1.06rem;
+}
+
+.prose h4 {
+  margin: 1.25em 0 0.4em;
+  font-size: 0.96rem;
+  color: var(--text-secondary);
+}
+
+.prose p {
+  margin: 0 0 1.05em;
+}
+
+.prose strong {
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.prose a {
+  color: var(--accent-trunk);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+  text-decoration-color: var(--border-strong);
+  transition: text-decoration-color 120ms ease;
+}
+
+.prose a:hover {
+  text-decoration-color: var(--accent-trunk);
+}
+
+.prose ul,
+.prose ol {
+  margin: 0 0 1.1em;
+  padding-left: 1.5em;
+}
+
+.prose li {
+  margin: 0.35em 0;
+}
+
+.prose li > ul,
+.prose li > ol {
+  margin: 0.35em 0 0.2em;
+}
+
+.prose blockquote {
+  margin: 1.2em 0;
+  padding: 0.25em 0 0.25em 1.05em;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.prose blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 2em 0;
+}
+
+/* 学术风格三线表：仅保留横线，去掉臃肿竖边框 */
+.prose table {
+  width: 100%;
+  margin: 1.4em 0;
+  border-collapse: collapse;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.prose thead th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-primary);
+  padding: 8px 10px;
+  border-top: 1.5px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.prose tbody td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  vertical-align: top;
+}
+
+.prose tbody tr:last-child td {
+  border-bottom: 1.5px solid var(--border-strong);
+}
+
+/* 代码块与行内代码 */
+.prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 0.12em 0.36em;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-xs);
+}
+
+.prose pre {
+  margin: 1.3em 0;
+  padding: 14px 16px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  line-height: 1.6;
+}
+
+.prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: inherit;
+}
+
+/* KaTeX 块级公式居中与窄窗口滚动 */
+.prose .katex-display {
+  margin: 1.35em 0;
+  padding: 6px 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.4em auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+/* 章节元信息抬头 */
+.lesson-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+/* --------------------------------------------------------------------------
+   6. 交互控件：按钮、Fork 卡片、回溯栏、输入框（平直克制风）
+   -------------------------------------------------------------------------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.btn:hover {
+  background-color: var(--bg-hover);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn--primary {
+  background-color: var(--accent-trunk);
+  border-color: var(--accent-trunk);
+  color: var(--text-inverse);
+}
+
+.btn--primary:hover {
+  filter: brightness(1.08);
+  background-color: var(--accent-trunk);
+}
+
+.btn--fork {
+  border-color: var(--accent-fork-line);
+  color: var(--accent-fork);
+  background-color: transparent;
+}
+
+.btn--fork:hover {
+  background-color: var(--accent-fork-soft);
+}
+
+.btn--ghost {
+  border-color: transparent;
+  color: var(--text-secondary);
+  padding: 0 7px;
+}
+
+.btn--ghost:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.btn--icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+/* 章节底部操作条（Fork 提问 / 下一节继续主干） */
+.lesson-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 36px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+/* 主干页内嵌的“分支摘要回溯条”（对应 Pi Branch Summary） */
+.branch-summary {
+  margin: 1.5em 0;
+  padding: 10px 14px;
+  background-color: var(--bg-fork);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent-fork);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.branch-summary-label {
+  display: block;
+  margin-bottom: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent-fork);
+}
+
+/* Fork 对话消息块 */
+.fork-message {
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.fork-message:last-child {
+  border-bottom: none;
+  margin-bottom: 0;
+}
+
+.fork-role {
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.fork-message--user .fork-role {
+  color: var(--accent-fork);
+}
+
+/* 提问输入区 */
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.composer-input {
+  width: 100%;
+  min-height: 68px;
+  max-height: 220px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.composer-input::placeholder {
+  color: var(--text-muted);
+}
+
+.composer-input:focus {
+  outline: none;
+  border-color: var(--accent-trunk);
+}
+
+.composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* --------------------------------------------------------------------------
+   7. Pi 状态提示条与 HTMX 交互过渡
+   -------------------------------------------------------------------------- */
+/* Pi 调用只读工具翻教材时的静默状态行 */
+.pi-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 12px;
+  padding: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-xs);
+}
+
+.pi-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--accent-trunk);
+  animation: pulse-quiet 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse-quiet {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
+/* HTMX 加载指示器 */
+.htmx-indicator {
+  opacity: 0;
+  transition: opacity 150ms ease;
+  pointer-events: none;
+}
+
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+  opacity: 1;
+}
+
+/* HTMX 局部交换后的克制淡入 */
+.htmx-added {
+  opacity: 0;
+}
+
+.htmx-settling {
+  opacity: 1;
+  transition: opacity 140ms ease;
+}
+
+/* 流式输出光标（放在正在生成的文章容器末尾） */
+.is-streaming::after {
+  content: "";
+  display: inline-block;
+  width: 0.45em;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.18em;
+  background-color: var(--accent-trunk);
+  animation: caret-blink 0.9s step-end infinite;
+}
+
+@keyframes caret-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* --------------------------------------------------------------------------
+   8. 窄窗口适配（笔记本分屏 / 小桌面窗口）
+   -------------------------------------------------------------------------- */
+@media (max-width: 1080px) {
+  :root {
+    --sidebar-width: 244px;
+    --fork-panel-width: 330px;
+  }
+
+  .reader-scroll {
+    padding: 28px 22px 80px;
+  }
+}
+
+@media (max-width: 780px) {
+  .app-shell,
+  .app-shell.has-fork-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: var(--sidebar-width);
+    z-index: 20;
+  }
+
+  .app-shell.is-sidebar-collapsed .sidebar {
+    display: none;
+  }
+
+  .fork-panel {
+    position: fixed;
+    inset: 0 0 0 auto;
+    width: min(100vw, var(--fork-panel-width));
+    z-index: 25;
+  }
+}

@@ -1,0 +1,64 @@
+package ui
+
+import "forklearn/internal/store"
+
+templ ForkPanel(forkNode *store.Node, anchorNode *store.Node) {
+	<header class="fork-panel-header">
+		<span>↳ Fork 分支答疑</span>
+		<button
+			type="button"
+			class="btn btn--ghost"
+			@click="$dispatch('close-fork')"
+		>
+			回溯主干
+		</button>
+	</header>
+	<div id="fork-panel-body" class="fork-panel-scroll">
+		@ForkBody(forkNode)
+	</div>
+	<div class="fork-panel-composer">
+		<form
+			class="composer"
+			hx-post={ forkPostURL(anchorNode) }
+			hx-target="#fork-panel-body"
+			hx-swap="innerHTML"
+		>
+			<textarea
+				name="question"
+				class="composer-input"
+				placeholder="针对当前章节提出追问，Pi 将在独立分支中翻阅教材为你解答..."
+				required
+			></textarea>
+			<div class="composer-footer">
+				<span class="tree-meta">只读沙箱 · 不污染主干</span>
+				<button type="submit" class="btn btn--fork">发送 Fork 提问</button>
+			</div>
+		</form>
+	</div>
+}
+
+templ ForkBody(forkNode *store.Node) {
+	if forkNode == nil {
+		<p class="tree-meta">在下方输入问题，从当前主干节点分叉出独立答疑上下文。</p>
+	} else {
+		<div class="fork-message fork-message--user">
+			<div class="fork-role">FORK QUESTION</div>
+			<div class="prose">
+				<p>{ forkNode.Title }</p>
+			</div>
+		</div>
+		<div class="fork-message">
+			<div class="fork-role">PI TUTOR</div>
+			<div class="prose">
+				@RenderMarkdown(forkNode.ContentMD)
+			</div>
+		</div>
+	}
+}
+
+func forkPostURL(anchor *store.Node) string {
+	if anchor == nil {
+		return "/nodes/root/fork"
+	}
+	return "/nodes/" + anchor.ID + "/fork"
+}

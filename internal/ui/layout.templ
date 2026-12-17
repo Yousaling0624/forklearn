@@ -1,0 +1,141 @@
+package ui
+
+import "forklearn/internal/store"
+
+// PageData holds view state for the three-column ForkLearn workspace.
+type PageData struct {
+	CourseTitle string
+	Roots       []*store.Node
+	ActiveNode  *store.Node
+	Breadcrumbs []*store.Node
+	ForkNode    *store.Node
+}
+
+templ Layout(data PageData) {
+	<!DOCTYPE html>
+	<html lang="zh-CN">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>{ data.CourseTitle } · ForkLearn</title>
+			<script>
+				const t = localStorage.getItem('theme');
+				const f = localStorage.getItem('font');
+				if (t) document.documentElement.dataset.theme = t;
+				if (f) document.documentElement.dataset.font = f;
+			</script>
+			<link rel="stylesheet" href="/static/css/katex.min.css"/>
+			<link rel="stylesheet" href="/static/css/app.css"/>
+			<script defer src="/static/js/htmx.min.js"></script>
+			<script defer src="/static/js/htmx-ext-sse.js"></script>
+			<script defer src="/static/js/alpine.min.js"></script>
+			<script defer src="/static/js/katex.min.js"></script>
+		</head>
+		<body
+			x-data="{ sidebarCollapsed: false, forkOpen: false }"
+			@open-fork.window="forkOpen = true"
+			@close-fork.window="forkOpen = false"
+		>
+			<div
+				class="app-shell"
+				:class="{ 'is-sidebar-collapsed': sidebarCollapsed, 'has-fork-panel': forkOpen }"
+			>
+				<aside class="sidebar">
+					<header class="sidebar-header">
+						<h1 class="sidebar-title">{ data.CourseTitle }</h1>
+						<button
+							type="button"
+							class="btn btn--icon"
+							title="收起侧边栏"
+							@click="sidebarCollapsed = !sidebarCollapsed"
+						>
+							◧
+						</button>
+					</header>
+					<nav id="learning-tree" class="sidebar-scroll" aria-label="学习树大纲">
+						@Tree(data.Roots, activeID(data.ActiveNode))
+					</nav>
+					<footer class="sidebar-footer">
+						<span>ForkLearn</span>
+						<span class="tabular">Local-First</span>
+					</footer>
+				</aside>
+				<main class="workspace">
+					<header class="topbar">
+						<div class="topbar-group">
+							<button
+								type="button"
+								class="btn btn--ghost"
+								x-show="sidebarCollapsed"
+								x-cloak
+								@click="sidebarCollapsed = false"
+							>
+								大纲
+							</button>
+							<div id="breadcrumb" class="breadcrumb">
+								@Breadcrumb(data.CourseTitle, data.Breadcrumbs)
+							</div>
+						</div>
+						<div class="topbar-group">
+							<button
+								type="button"
+								class="btn btn--ghost"
+								@click="const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t);"
+							>
+								纸白 / 深色
+							</button>
+							<button
+								type="button"
+								class="btn btn--ghost"
+								@click="const f = document.documentElement.dataset.font === 'serif' ? 'sans' : 'serif'; document.documentElement.dataset.font = f; localStorage.setItem('font', f);"
+							>
+								衬线 / 黑体
+							</button>
+							<button
+								type="button"
+								class="btn btn--fork"
+								@click="forkOpen = !forkOpen"
+							>
+								Fork 面板
+							</button>
+						</div>
+					</header>
+					<div class="reader-scroll">
+						<article id="reader" class="reader-container">
+							@Reader(data.ActiveNode)
+						</article>
+					</div>
+				</main>
+				<aside id="fork-panel" class="fork-panel" x-show="forkOpen" x-cloak>
+					@ForkPanel(data.ForkNode, data.ActiveNode)
+				</aside>
+			</div>
+		</body>
+	</html>
+}
+
+templ Breadcrumb(courseTitle string, path []*store.Node) {
+	<span>{ courseTitle }</span>
+	for i, n := range path {
+		<span class="breadcrumb-sep">/</span>
+		if i == len(path)-1 {
+			<span class="breadcrumb-current">{ n.Title }</span>
+		} else {
+			<span>{ n.Title }</span>
+		}
+	}
+}
+
+templ ErrorNotice(message string) {
+	<div class="branch-summary" role="alert">
+		<span class="branch-summary-label">操作提示</span>
+		<p>{ message }</p>
+	</div>
+}
+
+func activeID(n *store.Node) string {
+	if n == nil {
+		return ""
+	}
+	return n.ID
+}

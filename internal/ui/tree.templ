@@ -1,0 +1,110 @@
+package ui
+
+import (
+	"fmt"
+	"forklearn/internal/store"
+)
+
+templ Tree(roots []*store.Node, currentID string) {
+	if len(roots) == 0 {
+		<p class="tree-meta">暂无课程章节，请先导入学习资料。</p>
+	} else {
+		<ul class="tree">
+			for idx, root := range roots {
+				@treeRootNode(root, idx+1, currentID)
+			}
+		</ul>
+	}
+}
+
+templ treeRootNode(n *store.Node, index int, currentID string) {
+	<li class={ rootNodeClass(n, currentID) } x-data="{ open: true }">
+		<div class="tree-row">
+			if len(n.Children) > 0 {
+				<button
+					type="button"
+					class="tree-toggle"
+					:aria-expanded="open"
+					@click="open = !open"
+				>
+					▸
+				</button>
+			}
+			<span class="tree-index">{ fmt.Sprintf("%02d", index) }</span>
+			<button
+				type="button"
+				class="tree-title"
+				style="background:none;border:none;padding:0;text-align:left;cursor:pointer;"
+				hx-get={ "/nodes/" + n.ID }
+				hx-target="#reader"
+				hx-swap="innerHTML"
+			>
+				{ n.Title }
+			</button>
+		</div>
+		if len(n.Children) > 0 {
+			<ul class="tree-children" x-show="open" x-cloak>
+				for _, child := range n.Children {
+					@treeChildNode(child, currentID)
+				}
+			</ul>
+		}
+	</li>
+}
+
+templ treeChildNode(n *store.Node, currentID string) {
+	<li class={ childNodeClass(n, currentID) }>
+		if n.NodeType == store.NodeTypeFork {
+			<button
+				type="button"
+				class="tree-row"
+				hx-get={ "/nodes/" + n.ID }
+				hx-target="#fork-panel-body"
+				hx-swap="innerHTML"
+				@click="$dispatch('open-fork')"
+			>
+				<span class="tree-fork-glyph">↳</span>
+				<span class="tree-title">{ n.Title }</span>
+			</button>
+		} else {
+			<button
+				type="button"
+				class="tree-row"
+				hx-get={ "/nodes/" + n.ID }
+				hx-target="#reader"
+				hx-swap="innerHTML"
+			>
+				<span class="tree-title">{ n.Title }</span>
+			</button>
+		}
+		if len(n.Children) > 0 {
+			<ul class="tree-children">
+				for _, child := range n.Children {
+					@treeChildNode(child, currentID)
+				}
+			</ul>
+		}
+	</li>
+}
+
+func rootNodeClass(n *store.Node, currentID string) string {
+	cls := "tree-node tree-node--root"
+	if n.IsDone {
+		cls += " is-done"
+	}
+	if n.ID == currentID {
+		cls += " is-active"
+	}
+	return cls
+}
+
+func childNodeClass(n *store.Node, currentID string) string {
+	cls := "tree-node"
+	if n.NodeType == store.NodeTypeFork {
+		cls += " tree-node--fork"
+	}
+	if n.ID == currentID {
+		cls += " is-active"
+	}
+	return cls
+}

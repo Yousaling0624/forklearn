@@ -1,0 +1,45 @@
+package ui
+
+import "forklearn/internal/store"
+
+templ Reader(node *store.Node) {
+	if node == nil {
+		<div class="prose">
+			<h1>欢迎使用 ForkLearn</h1>
+			<p>导入课程大纲或学习资料后，左侧将生成结构化的<strong>学习主干</strong>。在阅读任意章节时，可随时点击下方 <strong>Fork 提问</strong> 展开独立分支答疑，搞懂后再一键回溯主干。</p>
+		</div>
+	} else {
+		<div class="lesson-meta">
+			<span class="tabular">NODE #{ node.ID }</span>
+			<span>·</span>
+			<span>{ string(node.NodeType) }</span>
+		</div>
+		<div class="prose">
+			@RenderMarkdown(node.ContentMD)
+		</div>
+		if node.BranchSum != "" {
+			<div class="branch-summary">
+				<span class="branch-summary-label">↳ 分支摘要回溯</span>
+				<p>{ node.BranchSum }</p>
+			</div>
+		}
+		<div class="lesson-actions">
+			<button
+				type="button"
+				class="btn btn--fork"
+				@click="$dispatch('open-fork')"
+			>
+				↳ 在此节点 Fork 提问
+			</button>
+			<button
+				type="button"
+				class="btn btn--primary"
+				hx-post={ "/nodes/" + node.ID + "/done" }
+				hx-target="#learning-tree"
+				hx-swap="innerHTML"
+			>
+				标记已学并继续主干
+			</button>
+		</div>
+	}
+}
