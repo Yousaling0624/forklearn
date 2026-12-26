@@ -96,6 +96,21 @@ forklearn/
 2. **Build**：`go tool mygo build -platform windows/amd64,linux/amd64` 生成 Windows 安装程序/便携版与 Linux 安装包，并上传为 Actions 工件。
 3. **Release**（仅 `main` 推送与 `v*` 标签）：`main` 更新 `latest` 预发布；`v*` 标签生成正式 Release，标签版本会自动写入 `mygo.json` 与 `main.go` 后构建。
 
+### Windows 代码签名
+
+Build 阶段先用 `signtool`（`mygo.json` 的 `windows.certificate`）对 `ForkLearn.exe`、NSIS 安装包与卸载器做 Authenticode 签名并加 RFC 3161 时间戳，随后用 `Get-AuthenticodeSignature` 校验签名者指纹与时间戳。证书通过仓库 Secrets 注入，**私钥文件不入库**：
+
+| Secret | 内容 |
+|---|---|
+| `WINDOWS_CERTIFICATE` | PFX 证书文件的 base64（单行） |
+| `WINDOWS_CERTIFICATE_PASSWORD` | PFX 密码 |
+
+未配置时跳过签名，构建仍然成功，Release 说明会标明「未签名」。
+
+当前仓库附带的是一张**自签名**代码签名证书：公钥证书见 [`certs/ForkLearn-code-signing.cer`](certs/ForkLearn-code-signing.cer)（`CN=ForkLearn`，指纹 `8EA8A265D1F330B68FD0797C22D30BD94AE58306`，有效期至 2031-12-27）。它让产物带有可校验、不被篡改的签名，但自签名证书不会被公众电脑默认信任，所以其他用户首次运行仍可能出现 SmartScreen 提示；本机导入该证书到「受信任的根证书颁发机构」和「受信任的发布者」后即显示为受信任。
+
+要让所有用户免提示，需要把 `WINDOWS_CERTIFICATE` / `WINDOWS_CERTIFICATE_PASSWORD` 换成受信任 CA 签发的 OV/EV 代码签名证书（或改用 Azure Trusted Signing 并配置 `windows.signCommand`），工作流无需改动。
+
 ## 许可证
 
 [MIT](LICENSE)

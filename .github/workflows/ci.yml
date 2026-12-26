@@ -67,6 +67,8 @@ jobs:
       commit_author: ${{ steps.meta.outputs.commit_author }}
       build_time_utc: ${{ steps.meta.outputs.build_time_utc }}
       build_time_cst: ${{ steps.meta.outputs.build_time_cst }}
+      signed: ${{ steps.meta.outputs.signed }}
+      signer_thumbprint: ${{ steps.meta.outputs.signer_thumbprint }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -77,24 +79,53 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Resolve version and commit metadata
+      - name: Resolve version, commit metadata and signing certificate
         id: meta
         shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_B64: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $cfg = Get-Content mygo.json -Raw -Encoding utf8 | ConvertFrom-Json
+          $changed = $false
           $version = [string]$cfg.version
           if ("${{ github.ref_type }}" -eq "tag") {
             $version = "${{ github.ref_name }}".TrimStart('v')
             # 标签版本写入构建元数据（仅 CI 工作区，不回写仓库）。
             $cfg.version = $version
-            $cfg | ConvertTo-Json -Depth 10 | Set-Content mygo.json -Encoding utf8
+            $changed = $true
             $main = Get-Content main.go -Raw -Encoding utf8
             $main = $main -replace 'mygo\.App\.SetVersion\("[^"]*"\)', "mygo.App.SetVersion(`"$version`")"
             Set-Content main.go -Value $main -Encoding utf8 -NoNewline
           }
+
+          # 代码签名证书来自仓库 Secrets（WINDOWS_CERTIFICATE = PFX 的 base64，
+          # WINDOWS_CERTIFICATE_PASSWORD = PFX 密码）。未配置时跳过签名（例如 fork 的 PR）。
+          $signed = $false
+          $thumbprint = ""
+          if ($env:WINDOWS_CERTIFICATE_B64) {
+            $certPath = Join-Path $env:RUNNER_TEMP "ForkLearn-code-signing.pfx"
+            [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_B64.Trim()))
+            $cfg | Add-Member -NotePropertyName windows -NotePropertyValue ([pscustomobject]@{
+              certificate  = $certPath
+              timestampUrl = "http://timestamp.digicert.com"
+            }) -Force
+            $changed = $true
+            $signed = $true
+            if ($env:WINDOWS_CERTIFICATE_PASSWORD) {
+              $sec = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+              $thumbprint = (Get-PfxCertificate -FilePath $certPath -Password $sec).Thumbprint
+            }
+          } else {
+            Write-Host "::notice::未配置 WINDOWS_CERTIFICATE Secret，Windows 产物将不签名。"
+          }
+          if ($changed) {
+            $cfg | ConvertTo-Json -Depth 10 | Set-Content mygo.json -Encoding utf8
+          }
+
           $subject = (git log -1 --pretty=format:%s | Out-String).Trim()
           $author = (git log -1 --pretty=format:%an | Out-String).Trim()
           Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
@@ -103,13 +134,44 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "commit_author=$author"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "build_time_utc=$((Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'"))"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "build_time_cst=$((Get-Date).ToUniversalTime().AddHours(8).ToString("yyyy-MM-dd HH:mm:ss 'UTC+8'"))"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "signed=$signed"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "signer_thumbprint=$thumbprint"
 
       - name: Build packages (Windows installer + Linux packages)
         shell: pwsh
+        env:
+          MYGO_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           go tool mygo build -o dist -platform windows/amd64,linux/amd64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows signatures
+        if: steps.meta.outputs.signed == 'true'
+        shell: pwsh
+        env:
+          EXPECTED_THUMBPRINT: ${{ steps.meta.outputs.signer_thumbprint }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = "${{ steps.meta.outputs.version }}"
+          $files = @(
+            "dist/windows-amd64/ForkLearn.exe",
+            "dist/windows-amd64/forklearn-setup-$v-amd64.exe"
+          )
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $f
+            $thumb = if ($sig.SignerCertificate) { $sig.SignerCertificate.Thumbprint } else { "" }
+            Write-Host "$f | signer=$($sig.SignerCertificate.Subject) | thumbprint=$thumb | timestamp=$($sig.TimeStamperCertificate.Subject) | status=$($sig.Status)"
+            if (-not $sig.SignerCertificate) { Write-Error "未签名：$f"; exit 1 }
+            if ($env:EXPECTED_THUMBPRINT -and $thumb -ne $env:EXPECTED_THUMBPRINT) {
+              Write-Error "签名证书指纹不匹配：$f 期望 $env:EXPECTED_THUMBPRINT 实际 $thumb"
+              exit 1
+            }
+            if (-not $sig.TimeStamperCertificate) { Write-Error "缺少时间戳：$f"; exit 1 }
+            if ($sig.Status -ne 'Valid') {
+              Write-Host "::notice::$f 已签名且带时间戳；Status=$($sig.Status)（$($sig.StatusMessage)）——使用自签名证书或信任链尚未在 runner 上预置，属预期情况。"
+            }
+          }
 
       - name: Collect release assets
         shell: pwsh
@@ -202,6 +264,8 @@ jobs:
           BUILD_TIME_UTC: ${{ needs.build.outputs.build_time_utc }}
           RUN_NUMBER: ${{ github.run_number }}
           REF_NAME: ${{ github.ref_name }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+          SIGNER_THUMBPRINT: ${{ needs.build.outputs.signer_thumbprint }}
         run: |
           set -euo pipefail
           if [ ! -f dist/SHA256SUMS.txt ]; then
@@ -230,7 +294,12 @@ jobs:
             printf '| Commit | [`%s`](%s) %s |\n' "$SHORT_SHA" "$COMMIT_URL" "$COMMIT_SUBJECT"
             printf '| 作者 | %s |\n' "$COMMIT_AUTHOR"
             printf '| 构建时间 | %s / %s |\n' "$BUILD_TIME_CST" "$BUILD_TIME_UTC"
-            printf '| Workflow | [run #%s](%s) |\n\n' "$RUN_NUMBER" "$RUN_URL"
+            printf '| Workflow | [run #%s](%s) |\n' "$RUN_NUMBER" "$RUN_URL"
+            if [ "$SIGNED" = "true" ]; then
+              printf '| Windows 代码签名 | 已签名（Authenticode + RFC 3161 时间戳），证书指纹 `%s` |\n\n' "$SIGNER_THUMBPRINT"
+            else
+              printf '| Windows 代码签名 | 未签名（仓库未配置 `WINDOWS_CERTIFICATE` / `WINDOWS_CERTIFICATE_PASSWORD` Secrets） |\n\n'
+            fi
             printf '### 安装包\n\n'
             printf '| 文件 | 大小 | SHA-256 |\n|---|---|---|\n'
             while IFS= read -r line; do
@@ -243,7 +312,12 @@ jobs:
             printf '\n### 安装说明\n\n'
             printf -- '- **Windows**：下载 `forklearn-setup-%s-amd64.exe`，双击安装（安装到当前用户，无需管理员权限）；或下载便携版 zip 解压后运行 `ForkLearn.exe`。\n' "$VERSION"
             printf -- '- **Linux**：下载 `.tar.gz` 后解压执行 `./install.sh`，或安装 `.deb` / `.rpm` 包。\n'
-            printf -- '- Windows 安装包未签名，首次运行如遇 SmartScreen 提示请点「更多信息 → 仍要运行」。\n'
+            if [ "$SIGNED" = "true" ]; then
+              printf -- '- `ForkLearn.exe` 与 `forklearn-setup-%s-amd64.exe` 已使用证书 `%s` 做 Authenticode 签名并附时间戳；可用 `Get-AuthenticodeSignature .\\forklearn-setup-%s-amd64.exe` 核验（签名者 `CN=ForkLearn`）。\n' "$VERSION" "$SIGNER_THUMBPRINT" "$VERSION"
+              printf -- '- 当前为项目自签名证书：如仍弹出 SmartScreen 提示，点「更多信息 → 仍要运行」；将仓库 `certs/ForkLearn-code-signing.cer` 导入「受信任的根证书颁发机构」与「受信任的发布者」后，本机状态下会显示为受信任签名者。\n'
+            else
+              printf -- '- Windows 安装包未签名，首次运行如遇 SmartScreen 提示请点「更多信息 → 仍要运行」。\n'
+            fi
           } > release-notes.md
           cat release-notes.md
 

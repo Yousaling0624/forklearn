@@ -30,3 +30,9 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+
+# 代码签名：私钥证书绝不入库
+*.pfx
+*.p12
+*.pem
+*.key
