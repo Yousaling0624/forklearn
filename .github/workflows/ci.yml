@@ -25,10 +25,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -69,10 +69,10 @@ jobs:
       build_time_cst: ${{ steps.meta.outputs.build_time_cst }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -155,7 +155,7 @@ jobs:
           Get-ChildItem -LiteralPath dist -File | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Upload packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: forklearn-packages-${{ steps.meta.outputs.version }}-${{ github.run_number }}
           path: |
@@ -186,7 +186,7 @@ jobs:
 
     steps:
       - name: Download packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: forklearn-packages-*
           path: dist
