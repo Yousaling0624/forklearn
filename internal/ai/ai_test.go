@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,10 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 	mode := os.Getenv("FORKLEARN_MOCK_MODE")
+	if stdinFile := os.Getenv("FORKLEARN_MOCK_STDIN_FILE"); stdinFile != "" {
+		data, _ := io.ReadAll(os.Stdin)
+		_ = os.WriteFile(stdinFile, data, 0o644)
+	}
 	switch mode {
 	case "pi_multiturn":
 		// Emit stderr diagnostic noise that must NOT appear in answer stream.
@@ -77,6 +82,27 @@ func mockProcessStarter(mode string, capturedWorkDir *string, capturedArgs *[]st
 		cmd.Env = append(append([]string(nil), env...),
 			"FORKLEARN_MOCK_CLI=1",
 			"FORKLEARN_MOCK_MODE="+mode,
+		)
+		return cmd, nil
+	}
+}
+
+// mockProcessStarterCapturingStdin is like mockProcessStarter but asks the mock child to
+// persist everything it receives on stdin to stdinFile for assertions.
+func mockProcessStarterCapturingStdin(mode string, capturedWorkDir *string, capturedArgs *[]string, stdinFile string) ai.ProcessStarter {
+	return func(ctx context.Context, _ string, args []string, workDir string, env []string) (*exec.Cmd, error) {
+		if capturedWorkDir != nil {
+			*capturedWorkDir = workDir
+		}
+		if capturedArgs != nil {
+			*capturedArgs = append([]string(nil), args...)
+		}
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperProcess")
+		cmd.Dir = workDir
+		cmd.Env = append(append([]string(nil), env...),
+			"FORKLEARN_MOCK_CLI=1",
+			"FORKLEARN_MOCK_MODE="+mode,
+			"FORKLEARN_MOCK_STDIN_FILE="+stdinFile,
 		)
 		return cmd, nil
 	}
@@ -596,7 +622,8 @@ func TestCLIAgentFileRunnerInlinesExtractedTextAndIsolatesStageDir(t *testing.T)
 
 	var gotDir string
 	var gotArgs []string
-	runner := &ai.CLIAgentFileRunner{StartProcess: mockProcessStarter("pi_multiturn", &gotDir, &gotArgs)}
+	piStdinFile := filepath.Join(t.TempDir(), "pi-stdin.txt")
+	runner := &ai.CLIAgentFileRunner{StartProcess: mockProcessStarterCapturingStdin("pi_multiturn", &gotDir, &gotArgs, piStdinFile)}
 	out, err := runner.ParseFile(context.Background(), materialsDir, "agent_import_abcd/chapter.extracted.txt", importer.AgentCandidate{
 		Name: "pi", Kind: "pi", Command: "mock-pi",
 	})
@@ -613,8 +640,15 @@ func TestCLIAgentFileRunnerInlinesExtractedTextAndIsolatesStageDir(t *testing.T)
 	if !strings.Contains(joined, "--no-tools") || !strings.Contains(joined, "--thinking low") {
 		t.Fatalf("expected inline text parse to disable tools and use low thinking: %s", joined)
 	}
-	if !strings.Contains(joined, extracted) {
-		t.Fatalf("expected extracted text embedded inline in prompt, got args: %s", joined)
+	piStdin, err := os.ReadFile(piStdinFile)
+	if err != nil {
+		t.Fatalf("read mock stdin: %v", err)
+	}
+	if !strings.Contains(string(piStdin), extracted) {
+		t.Fatalf("expected extracted text embedded inline in stdin prompt, got args: %s", joined)
+	}
+	if strings.Contains(joined, "预提取的教材正文") {
+		t.Fatalf("prompt must be piped via stdin, not passed in args: %s", joined)
 	}
 
 	// Binary file (e.g. scanned PDF) stays on disk; the agent gets read-only tools and the bare file name.
@@ -622,7 +656,8 @@ func TestCLIAgentFileRunnerInlinesExtractedTextAndIsolatesStageDir(t *testing.T)
 		t.Fatal(err)
 	}
 	gotArgs = nil
-	runnerClaude := &ai.CLIAgentFileRunner{StartProcess: mockProcessStarter("claude_stream", &gotDir, &gotArgs)}
+	claudeStdinFile := filepath.Join(t.TempDir(), "claude-stdin.txt")
+	runnerClaude := &ai.CLIAgentFileRunner{StartProcess: mockProcessStarterCapturingStdin("claude_stream", &gotDir, &gotArgs, claudeStdinFile)}
 	if _, err := runnerClaude.ParseFile(context.Background(), materialsDir, "agent_import_abcd/scan.pdf", importer.AgentCandidate{
 		Name: "claude", Kind: "claude", Command: "mock-claude",
 	}); err != nil {
@@ -635,7 +670,95 @@ func TestCLIAgentFileRunnerInlinesExtractedTextAndIsolatesStageDir(t *testing.T)
 	if strings.Contains(joinedClaude, "--no-tools") || !strings.Contains(joinedClaude, "--allowedTools Read,Grep,Glob,LS") {
 		t.Fatalf("expected read-only tools for binary file: %s", joinedClaude)
 	}
-	if !strings.Contains(joinedClaude, "`scan.pdf`") || strings.Contains(joinedClaude, "agent_import_abcd/scan.pdf") {
-		t.Fatalf("expected bare file name relative to stage dir in prompt: %s", joinedClaude)
+	claudeStdin, err := os.ReadFile(claudeStdinFile)
+	if err != nil {
+		t.Fatalf("read mock stdin: %v", err)
+	}
+	if !strings.Contains(string(claudeStdin), "`scan.pdf`") || strings.Contains(string(claudeStdin), "agent_import_abcd/scan.pdf") {
+		t.Fatalf("expected bare file name relative to stage dir in stdin prompt: %s", string(claudeStdin))
+	}
+	if strings.Contains(joinedClaude, "scan.pdf") {
+		t.Fatalf("prompt must be piped via stdin, not passed in args: %s", joinedClaude)
+	}
+}
+
+func TestCLILargePromptUsesStdinAndSanitizesHarnessEnv(t *testing.T) {
+	// A chapter prompt far beyond Windows' 32767 UTF-16 unit command-line limit.
+	largePrompt := strings.Repeat("讲义正文段落。", 12000)
+	for _, kind := range []ai.CLIID{ai.CLIClaude, ai.CLIPi, ai.CLICodex} {
+		eng := &ai.CLIEngine{Kind: kind, Name: string(kind)}
+		args := eng.BuildCommandArgs(ai.ChatRequest{Prompt: largePrompt, DisableTools: true}, largePrompt)
+		for _, a := range args {
+			if len(a) > 4000 {
+				t.Fatalf("%s: large prompt must not be placed in command args (arg len %d)", kind, len(a))
+			}
+		}
+		if !ai.PromptViaStdin(kind) {
+			t.Fatalf("%s: expected PromptViaStdin=true", kind)
+		}
+	}
+
+	var gotArgs []string
+	var gotDir string
+	stdinFile := filepath.Join(t.TempDir(), "claude-large-stdin.txt")
+	eng := &ai.CLIEngine{
+		Kind:           ai.CLIClaude,
+		Name:           "claude",
+		ExecutablePath: "mock-claude",
+		StartProcess:   mockProcessStarterCapturingStdin("claude_stream", &gotDir, &gotArgs, stdinFile),
+	}
+	if err := eng.StreamChat(context.Background(), ai.ChatRequest{
+		MaterialsDir: t.TempDir(),
+		SystemPrompt: "系统提示",
+		Prompt:       largePrompt,
+		DisableTools: true,
+	}, func(ai.Chunk) {}); err != nil {
+		t.Fatalf("StreamChat large prompt failed: %v", err)
+	}
+	stdin, err := os.ReadFile(stdinFile)
+	if err != nil {
+		t.Fatalf("read mock stdin: %v", err)
+	}
+	if !strings.Contains(string(stdin), largePrompt) {
+		t.Fatalf("expected full large prompt on stdin, got %d runes", len([]rune(string(stdin))))
+	}
+}
+
+func TestClaudeCLIStripsInheritedHarnessEnv(t *testing.T) {
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")
+	t.Setenv("CLAUDE_CODE_HOST_AUTH_ENV_VAR", "SOME_HOST_TOKEN")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk")
+	t.Setenv("CLAUDE_CODE_EXECPATH", "/tmp/claude.exe")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "keep-me")
+	t.Setenv("ANTHROPIC_API_KEY", "keep-key")
+
+	var gotEnv []string
+	var gotDir string
+	var gotArgs []string
+	capture := func(ctx context.Context, _ string, args []string, workDir string, env []string) (*exec.Cmd, error) {
+		gotEnv = append([]string(nil), env...)
+		return mockProcessStarter("claude_stream", &gotDir, &gotArgs)(ctx, "", args, workDir, env)
+	}
+	eng := &ai.CLIEngine{Kind: ai.CLIClaude, Name: "claude", ExecutablePath: "mock-claude", StartProcess: capture}
+	if err := eng.StreamChat(context.Background(), ai.ChatRequest{DisableTools: true, Prompt: "hi"}, func(ai.Chunk) {}); err != nil {
+		t.Fatalf("StreamChat: %v", err)
+	}
+	envMap := map[string]string{}
+	for _, kv := range gotEnv {
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			envMap[kv[:i]] = kv[i+1:]
+		}
+	}
+	for _, stripped := range []string{"CLAUDECODE", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_HOST_AUTH_ENV_VAR", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH"} {
+		if _, ok := envMap[stripped]; ok {
+			t.Fatalf("expected %s to be stripped from Claude child env", stripped)
+		}
+	}
+	if envMap["CLAUDE_CODE_OAUTH_TOKEN"] != "keep-me" || envMap["ANTHROPIC_API_KEY"] != "keep-key" {
+		t.Fatalf("user auth env vars must be preserved")
+	}
+	if envMap["FORKLEARN_READONLY"] != "1" {
+		t.Fatalf("expected FORKLEARN_READONLY=1")
 	}
 }

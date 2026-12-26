@@ -47,9 +47,66 @@ func NewCLIEngine(status CLIStatus) *CLIEngine {
 func (e *CLIEngine) ID() string          { return "cli:" + string(e.Kind) }
 func (e *CLIEngine) DisplayName() string { return e.Name }
 
+// PromptViaStdin reports whether the CLI kind reads the user prompt from stdin when no
+// positional prompt is given. Lecture prompts routinely exceed Windows' 32767-character
+// CreateProcess command-line limit, so these CLIs always receive the prompt over stdin.
+func PromptViaStdin(kind CLIID) bool {
+	switch kind {
+	case CLIPi, CLIClaude, CLICodex:
+		return true
+	default:
+		return false
+	}
+}
+
+// inheritedHarnessEnvVars are injected by an outer Claude Code / Agent SDK host process.
+// If ForkLearn is launched from such a host, children inherit them and Claude CLI tries to
+// resolve host-managed credentials (provider-managed-by-host + host auth env var) instead of
+// its own settings/auth files, failing with "Not logged in" / unrecognized_model. Strip them
+// (but never user auth vars such as CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY/AUTH_TOKEN).
+var inheritedHarnessEnvVars = map[string]bool{
+	"CLAUDECODE":                            true,
+	"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST":  true,
+	"CLAUDE_CODE_HOST_AUTH_ENV_VAR":         true,
+	"CLAUDE_CODE_ENTRYPOINT":                true,
+	"CLAUDE_CODE_EXECPATH":                  true,
+	"CLAUDE_CODE_SSE_PORT":                  true,
+	"CLAUDE_CODE_HOST_SESSION_ID":           true,
+	"CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH": true,
+	"CLAUDE_CODE_CHILD_SESSION":             true,
+	"CLAUDE_CODE_CHILD_NOTES_DIR":           true,
+	"CLAUDE_CODE_MESSAGING_SOCKET":          true,
+	"CLAUDE_CODE_MESSAGING_TOKEN":           true,
+	"CLAUDE_CODE_DESKTOP_APP_VERSION":       true,
+	"CLAUDE_AGENT_SDK_VERSION":              true,
+	"CLAUDE_AGENT_SDK_MCP_NO_PREFIX":        true,
+	"AI_AGENT":                              true,
+}
+
+// sanitizeCLIEnv builds the child environment, dropping host-injected harness variables
+// for Claude so it authenticates with its own configuration.
+func sanitizeCLIEnv(kind CLIID, environ []string) []string {
+	out := make([]string, 0, len(environ)+2)
+	for _, kv := range environ {
+		if kind == CLIClaude {
+			key := kv
+			if i := strings.IndexByte(kv, '='); i >= 0 {
+				key = kv[:i]
+			}
+			if inheritedHarnessEnvVars[key] {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return append(out, "FORKLEARN_READONLY=1", "NO_COLOR=1")
+}
+
 // BuildCommandArgs constructs the read-only CLI invocation arguments for the given CLI kind and prompt.
 // Exported so unit tests can assert that every CLI adapter explicitly injects read-only tool/sandbox flags.
+// For CLIs with PromptViaStdin the prompt is not placed in args; StreamChat pipes it to stdin.
 func (e *CLIEngine) BuildCommandArgs(req ChatRequest, prompt string) []string {
+	viaStdin := PromptViaStdin(e.Kind)
 	switch e.Kind {
 	case CLIPi:
 		args := []string{"--mode", "json"}
@@ -72,15 +129,22 @@ func (e *CLIEngine) BuildCommandArgs(req ChatRequest, prompt string) []string {
 		if strings.TrimSpace(req.Model) != "" {
 			args = append(args, "--model", strings.TrimSpace(req.Model))
 		}
-		args = append(args, "-p", prompt)
+		if viaStdin {
+			args = append(args, "-p")
+		} else {
+			args = append(args, "-p", prompt)
+		}
 		return args
 
 	case CLIClaude:
 		args := []string{
-			"-p", prompt,
+			"-p",
 			"--output-format", "stream-json",
 			"--include-partial-messages",
 			"--verbose",
+		}
+		if !viaStdin {
+			args = append(args, prompt)
 		}
 		if req.DisableTools {
 			args = append(args, "--tools", "", "--disable-slash-commands")
@@ -97,7 +161,9 @@ func (e *CLIEngine) BuildCommandArgs(req ChatRequest, prompt string) []string {
 		if strings.TrimSpace(req.Model) != "" {
 			args = append(args, "--model", strings.TrimSpace(req.Model))
 		}
-		args = append(args, prompt)
+		if !viaStdin {
+			args = append(args, prompt)
+		}
 		return args
 
 	case CLIAgy:
@@ -157,8 +223,8 @@ func (e *CLIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk fun
 
 	prompt := NormalizePromptText(req)
 	args := e.BuildCommandArgs(req, prompt)
-	env := append([]string(nil), os.Environ()...)
-	env = append(env, "FORKLEARN_READONLY=1", "NO_COLOR=1")
+	env := sanitizeCLIEnv(e.Kind, os.Environ())
+	viaStdin := PromptViaStdin(e.Kind)
 
 	var (
 		cmd *exec.Cmd
@@ -178,6 +244,11 @@ func (e *CLIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk fun
 		runtimeenv.HideCommandWindow(cmd)
 		cmd.Dir = workDir
 		cmd.Env = env
+	}
+	if viaStdin {
+		// Piping the prompt avoids Windows' 32767-character command-line limit, which large
+		// chapter lecture prompts exceed ("The filename or extension is too long").
+		cmd.Stdin = strings.NewReader(prompt)
 	}
 
 	stdout, err := cmd.StdoutPipe()
