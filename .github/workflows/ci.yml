@@ -134,7 +134,8 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "commit_author=$author"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "build_time_utc=$((Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'"))"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "build_time_cst=$((Get-Date).ToUniversalTime().AddHours(8).ToString("yyyy-MM-dd HH:mm:ss 'UTC+8'"))"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "signed=$signed"
+          # PowerShell 布尔值会输出 True/False，这里统一为小写 true/false 供下游 shell 判断。
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "signed=$($signed.ToString().ToLowerInvariant())"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "signer_thumbprint=$thumbprint"
 
       - name: Build packages (Windows installer + Linux packages)
@@ -295,7 +296,7 @@ jobs:
             printf '| 作者 | %s |\n' "$COMMIT_AUTHOR"
             printf '| 构建时间 | %s / %s |\n' "$BUILD_TIME_CST" "$BUILD_TIME_UTC"
             printf '| Workflow | [run #%s](%s) |\n' "$RUN_NUMBER" "$RUN_URL"
-            if [ "$SIGNED" = "true" ]; then
+            if [ "${SIGNED,,}" = "true" ]; then
               printf '| Windows 代码签名 | 已签名（Authenticode + RFC 3161 时间戳），证书指纹 `%s` |\n\n' "$SIGNER_THUMBPRINT"
             else
               printf '| Windows 代码签名 | 未签名（仓库未配置 `WINDOWS_CERTIFICATE` / `WINDOWS_CERTIFICATE_PASSWORD` Secrets） |\n\n'
@@ -312,7 +313,7 @@ jobs:
             printf '\n### 安装说明\n\n'
             printf -- '- **Windows**：下载 `forklearn-setup-%s-amd64.exe`，双击安装（安装到当前用户，无需管理员权限）；或下载便携版 zip 解压后运行 `ForkLearn.exe`。\n' "$VERSION"
             printf -- '- **Linux**：下载 `.tar.gz` 后解压执行 `./install.sh`，或安装 `.deb` / `.rpm` 包。\n'
-            if [ "$SIGNED" = "true" ]; then
+            if [ "${SIGNED,,}" = "true" ]; then
               printf -- '- `ForkLearn.exe` 与 `forklearn-setup-%s-amd64.exe` 已使用证书 `%s` 做 Authenticode 签名并附时间戳；可用 `Get-AuthenticodeSignature .\\forklearn-setup-%s-amd64.exe` 核验（签名者 `CN=ForkLearn`）。\n' "$VERSION" "$SIGNER_THUMBPRINT" "$VERSION"
               printf -- '- 当前为项目自签名证书：如仍弹出 SmartScreen 提示，点「更多信息 → 仍要运行」；将仓库 `certs/ForkLearn-code-signing.cer` 导入「受信任的根证书颁发机构」与「受信任的发布者」后，本机状态下会显示为受信任签名者。\n'
             else
