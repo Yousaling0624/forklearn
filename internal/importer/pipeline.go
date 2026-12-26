@@ -1,0 +1,1102 @@
+package importer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"forklearn/internal/model"
+	"forklearn/internal/runtimeenv"
+	"forklearn/internal/store"
+)
+
+// EnginePreference selects the document parsing strategy.
+type EnginePreference string
+
+const (
+	EngineAgent      EnginePreference = "agent"
+	EngineAuto       EnginePreference = "auto"
+	EngineBuiltin    EnginePreference = "builtin"
+	EngineMarkItDown EnginePreference = "markitdown"
+	EngineMinerU     EnginePreference = "mineru"
+	EngineCustom     EnginePreference = "custom"
+)
+
+// SupportedExtensions lists file extensions supported by the import pipeline.
+var SupportedExtensions = []string{".pdf", ".pptx", ".ppt", ".docx", ".doc", ".md", ".markdown", ".txt"}
+
+// FileStatus tracks the import outcome for a single source file.
+type FileStatus struct {
+	FileName   string `json:"file_name"`
+	SourcePath string `json:"source_path"`
+	RawPath    string `json:"raw_path"`
+	EngineUsed string `json:"engine_used"`
+	Status     string `json:"status"` // done | fallback | failed
+	Error      string `json:"error,omitempty"`
+	StartLine  int    `json:"start_line"`
+	EndLine    int    `json:"end_line"`
+	Fallback   bool   `json:"fallback"`
+}
+
+// ImportProgress is emitted during asynchronous imports so the UI can render live progress.
+type ImportProgress struct {
+	JobID       string
+	CourseID    string
+	Status      string // running | done | partial_fallback | failed
+	TotalFiles  int
+	DoneFiles   int
+	CurrentFile string
+	EngineUsed  string
+	LogLine     string
+	Files       []FileStatus
+}
+
+// ImportRequest configures a multi-file or pasted-text import operation.
+type ImportRequest struct {
+	CourseID        string
+	CourseTitle     string
+	CourseDesc      string
+	FilePaths       []string
+	PastedTitle     string
+	PastedMarkdown  string
+	PreferredEngine EnginePreference
+	CustomCommand   string
+}
+
+// ImportResult summarizes a completed import operation.
+type ImportResult struct {
+	JobID         string
+	Course        model.Course
+	SourceMDPath  string
+	OutlinePath   string
+	Files         []FileStatus
+	CreatedNodes  []model.Node
+	FallbackCount int
+}
+
+// OutlineDoc is serialized to courses/<dir>/materials/outline.json.
+type OutlineDoc struct {
+	CourseID    string         `json:"course_id"`
+	CourseTitle string         `json:"course_title"`
+	GeneratedAt int64          `json:"generated_at"`
+	Files       []FileStatus   `json:"files"`
+	Chapters    []OutlineEntry `json:"chapters"`
+}
+
+// OutlineEntry represents a chapter or section mapped to exact 1-based line ranges in source.md.
+type OutlineEntry struct {
+	Title       string         `json:"title"`
+	Kind        model.NodeKind `json:"kind"`
+	SourceFile  string         `json:"source_file"`
+	StartLine   int            `json:"start_line"`
+	EndLine     int            `json:"end_line"`
+	SectionFile string         `json:"section_file,omitempty"`
+	Sections    []OutlineEntry `json:"sections,omitempty"`
+}
+
+// Pipeline executes multi-format document imports, merging, slicing, and SQLite node creation.
+type Pipeline struct {
+	Store       *store.Store
+	RuntimeMgr  *runtimeenv.Manager
+	AgentParser *AgentFileParser
+}
+
+// NewPipeline constructs an import Pipeline backed by st and rt.
+func NewPipeline(st *store.Store, rt *runtimeenv.Manager, agentParser *AgentFileParser) *Pipeline {
+	return &Pipeline{
+		Store:       st,
+		RuntimeMgr:  rt,
+		AgentParser: agentParser,
+	}
+}
+
+// ImportFiles naturally sorts and deduplicates req.FilePaths, archives raw copies, parses each file,
+// merges them into materials/source.md with accurate chapter/section line mapping, and creates nodes.
+func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgress func(ImportProgress)) (*ImportResult, error) {
+	if p == nil || p.Store == nil {
+		return nil, errors.New("pipeline store cannot be nil")
+	}
+	sorted := SortAndDedupFiles(req.FilePaths)
+	if len(sorted) == 0 {
+		return nil, errors.New("请至少选择一个可导入的文档文件")
+	}
+
+	enginePref := req.PreferredEngine
+	if enginePref == "" {
+		enginePref = EngineAuto
+	}
+
+	course, existingNodes, err := p.ensureCourse(ctx, req, defaultCourseTitleFromFiles(sorted))
+	if err != nil {
+		return nil, err
+	}
+
+	jobID := "imp_" + randomHexID(6)
+	job := model.ImportJob{
+		ID:              jobID,
+		CourseID:        course.ID,
+		Status:          "running",
+		PreferredEngine: string(enginePref),
+		TotalFiles:      len(sorted),
+		DoneFiles:       0,
+		CurrentFile:     filepath.Base(sorted[0]),
+		CreatedAt:       time.Now().Unix(),
+		UpdatedAt:       time.Now().Unix(),
+	}
+	if err := p.Store.CreateImportJob(ctx, job); err != nil {
+		return nil, err
+	}
+
+	rawDir := p.Store.CourseRawDir(course.DirName)
+	materialsDir := p.Store.CourseMaterialsDir(course.DirName)
+	sectionsDir := filepath.Join(materialsDir, "sections")
+	assetsDir := p.Store.CourseAssetsDir(course.DirName)
+	for _, d := range []string{rawDir, materialsDir, sectionsDir, assetsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, fmt.Errorf("ensure course subdir %s: %w", d, err)
+		}
+	}
+
+	type parsedChunk struct {
+		fileName string
+		title    string
+		content  string
+	}
+	var (
+		emitMu        sync.Mutex
+		logLines      []string
+		fileStatuses  []FileStatus
+		parsedChunks  []parsedChunk
+		fallbackFiles []FileStatus
+	)
+
+	emit := func(done int, currentFile, engineUsed, logLine string) {
+		emitMu.Lock()
+		if logLine != "" {
+			logLines = append(logLines, logLine)
+			job.LogText = strings.Join(logLines, "\n")
+		}
+		if done >= 0 {
+			job.DoneFiles = done
+		}
+		job.CurrentFile = currentFile
+		jobSnap := job
+		copied := append([]FileStatus(nil), fileStatuses...)
+		emitMu.Unlock()
+
+		_ = p.Store.UpdateImportJob(ctx, jobSnap)
+		if onProgress != nil {
+			onProgress(ImportProgress{
+				JobID:       jobSnap.ID,
+				CourseID:    course.ID,
+				Status:      jobSnap.Status,
+				TotalFiles:  jobSnap.TotalFiles,
+				DoneFiles:   jobSnap.DoneFiles,
+				CurrentFile: currentFile,
+				EngineUsed:  engineUsed,
+				LogLine:     logLine,
+				Files:       copied,
+			})
+		}
+	}
+
+	// Archive and parse files concurrently with a bounded worker pool (up to 4 workers),
+	// then assemble results in deterministic natural order.
+	type fileImportOutcome struct {
+		status   FileStatus
+		chunk    parsedChunk
+		ok       bool
+		canceled bool
+	}
+	outcomes := make([]fileImportOutcome, len(sorted))
+	workers := len(sorted)
+	if workers > 4 {
+		workers = 4
+	}
+	jobsCh := make(chan int, len(sorted))
+	for i := range sorted {
+		jobsCh <- i
+	}
+	close(jobsCh)
+
+	var doneCount int
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for idx := range jobsCh {
+				srcPath := sorted[idx]
+				baseName := filepath.Base(srcPath)
+				if ctx.Err() != nil {
+					outcomes[idx] = fileImportOutcome{canceled: true}
+					continue
+				}
+
+				rawDst := filepath.Join(rawDir, baseName)
+				emitMu.Lock()
+				curDone := doneCount
+				emitMu.Unlock()
+				emit(curDone, baseName, string(enginePref), fmt.Sprintf("[%d/%d] 正在归档并解析 %s…", idx+1, len(sorted), baseName))
+
+				if err := copyFileBytes(srcPath, rawDst); err != nil {
+					fs := FileStatus{
+						FileName:   baseName,
+						SourcePath: srcPath,
+						EngineUsed: string(enginePref),
+						Status:     "fallback",
+						Error:      fmt.Sprintf("归档原文件失败：%v", err),
+						Fallback:   true,
+					}
+					outcomes[idx] = fileImportOutcome{status: fs}
+					emitMu.Lock()
+					doneCount++
+					fileStatuses = append(fileStatuses, fs)
+					emitMu.Unlock()
+					emit(idx+1, baseName, string(enginePref), fmt.Sprintf("[%d/%d] ⚠ %s 归档失败，已保留原文件：%v", idx+1, len(sorted), baseName, err))
+					continue
+				}
+
+				assetPrefix := fmt.Sprintf("f%02d_%s", idx+1, strings.TrimSuffix(baseName, filepath.Ext(baseName)))
+				md, usedEngine, parseErr := p.parseSingleFile(ctx, enginePref, req.CustomCommand, rawDst, materialsDir, assetsDir, assetPrefix)
+				if ctx.Err() != nil {
+					outcomes[idx] = fileImportOutcome{canceled: true}
+					continue
+				}
+				if parseErr != nil {
+					fs := FileStatus{
+						FileName:   baseName,
+						SourcePath: srcPath,
+						RawPath:    rawDst,
+						EngineUsed: usedEngine,
+						Status:     "fallback",
+						Error:      parseErr.Error(),
+						Fallback:   true,
+					}
+					outcomes[idx] = fileImportOutcome{status: fs}
+					emitMu.Lock()
+					doneCount++
+					fileStatuses = append(fileStatuses, fs)
+					emitMu.Unlock()
+					emit(idx+1, baseName, usedEngine, fmt.Sprintf("[%d/%d] ⚠ %s 解析失败（%v），已保留原文件并生成未解析节点", idx+1, len(sorted), baseName, parseErr))
+					continue
+				}
+
+				fs := FileStatus{
+					FileName:   baseName,
+					SourcePath: srcPath,
+					RawPath:    rawDst,
+					EngineUsed: usedEngine,
+					Status:     "done",
+				}
+				normalized := NormalizeHeadings(strings.TrimSpace(normalizeLineEndings(md)))
+				outcomes[idx] = fileImportOutcome{
+					status: fs,
+					chunk: parsedChunk{
+						fileName: baseName,
+						title:    strings.TrimSuffix(baseName, filepath.Ext(baseName)),
+						content:  normalized,
+					},
+					ok: true,
+				}
+				emitMu.Lock()
+				doneCount++
+				fileStatuses = append(fileStatuses, fs)
+				emitMu.Unlock()
+				emit(idx+1, baseName, usedEngine, fmt.Sprintf("[%d/%d] ✓ %s 解析完成（引擎：%s）", idx+1, len(sorted), baseName, usedEngine))
+			}
+		}()
+	}
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		job.Status = "failed"
+		emit(doneCount, "", "", "导入已取消")
+		return nil, ctx.Err()
+	}
+
+	// Rebuild fileStatuses, parsedChunks, and fallbackFiles in deterministic natural sort order.
+	fileStatuses = make([]FileStatus, 0, len(sorted))
+	for _, out := range outcomes {
+		if out.canceled {
+			continue
+		}
+		fileStatuses = append(fileStatuses, out.status)
+		if out.ok {
+			parsedChunks = append(parsedChunks, out.chunk)
+		} else {
+			fallbackFiles = append(fallbackFiles, out.status)
+		}
+	}
+
+	// Merge parsed chunks into materials/source.md with exact line numbers,
+	// automatically grouping split files belonging to the same chapter together.
+	sourcePath := filepath.Join(materialsDir, "source.md")
+	existingSource := ""
+	if raw, err := os.ReadFile(sourcePath); err == nil {
+		existingSource = strings.TrimRight(normalizeLineEndings(string(raw)), "\n")
+	}
+
+	var mergedLines []string
+	if existingSource != "" {
+		mergedLines = strings.Split(existingSource, "\n")
+	}
+
+	type fileSpan struct {
+		fileName  string
+		startLine int
+		endLine   int
+	}
+	var newSpans []fileSpan
+	newContentStartLine := len(mergedLines) + 1
+
+	// Group single-chapter chunks sharing the same chapter merge key (preserving first-seen order).
+	type chunkGroup struct {
+		key            string
+		canonicalTitle string
+		chunks         []parsedChunk
+	}
+	var groups []chunkGroup
+	groupIdxByKey := make(map[string]int)
+	for _, ch := range parsedChunks {
+		topCount, firstHeading := countTopLevelHeadings(ch.content)
+		if topCount > 1 {
+			// Multi-chapter file (e.g. full textbook): keep intact without merging into another group.
+			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}})
+			continue
+		}
+		primaryTitle := firstHeading
+		if primaryTitle == "" {
+			primaryTitle = ch.title
+		}
+		key := chapterMergeKey(primaryTitle)
+		if key != "" {
+			if gi, exists := groupIdxByKey[key]; exists {
+				groups[gi].chunks = append(groups[gi].chunks, ch)
+				continue
+			}
+			groupIdxByKey[key] = len(groups)
+			groups = append(groups, chunkGroup{
+				key:            key,
+				canonicalTitle: stripPartSuffix(primaryTitle),
+				chunks:         []parsedChunk{ch},
+			})
+		} else {
+			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}})
+		}
+	}
+
+	for _, grp := range groups {
+		if len(grp.chunks) == 1 {
+			ch := grp.chunks[0]
+			if len(mergedLines) > 0 {
+				mergedLines = append(mergedLines, "")
+			}
+			startLine := len(mergedLines) + 1
+			body := ch.content
+			if !hasTopLevelHeading(body) {
+				body = fmt.Sprintf("# %s\n\n%s", ch.title, body)
+			}
+			chunkLines := strings.Split(body, "\n")
+			mergedLines = append(mergedLines, chunkLines...)
+			endLine := len(mergedLines)
+			newSpans = append(newSpans, fileSpan{
+				fileName:  ch.fileName,
+				startLine: startLine,
+				endLine:   endLine,
+			})
+			for i := range fileStatuses {
+				if fileStatuses[i].FileName == ch.fileName && !fileStatuses[i].Fallback {
+					fileStatuses[i].StartLine = startLine
+					fileStatuses[i].EndLine = endLine
+				}
+			}
+			continue
+		}
+
+		// Multiple files belong to the same chapter: emit one shared "# <canonicalTitle>" header
+		// and append each file's sections contiguously underneath it.
+		if len(mergedLines) > 0 {
+			mergedLines = append(mergedLines, "")
+		}
+		chapterTitle := grp.canonicalTitle
+		if chapterTitle == "" {
+			chapterTitle = grp.chunks[0].title
+		}
+		mergedLines = append(mergedLines, "# "+chapterTitle)
+
+		for _, ch := range grp.chunks {
+			mergedLines = append(mergedLines, "")
+			partStart := len(mergedLines) + 1
+			partBody := stripFirstTopLevelHeading(ch.content)
+			if !hasSecondLevelHeading(partBody) {
+				subTitle := strings.TrimSpace(ch.title)
+				if _, firstH := countTopLevelHeadings(ch.content); firstH != "" {
+					subTitle = firstH
+				}
+				if subTitle != "" && !strings.EqualFold(subTitle, chapterTitle) {
+					partBody = fmt.Sprintf("## %s\n\n%s", subTitle, partBody)
+				}
+			}
+			partLines := strings.Split(partBody, "\n")
+			mergedLines = append(mergedLines, partLines...)
+			partEnd := len(mergedLines)
+			newSpans = append(newSpans, fileSpan{
+				fileName:  ch.fileName,
+				startLine: partStart,
+				endLine:   partEnd,
+			})
+			for i := range fileStatuses {
+				if fileStatuses[i].FileName == ch.fileName && !fileStatuses[i].Fallback {
+					fileStatuses[i].StartLine = partStart
+					fileStatuses[i].EndLine = partEnd
+				}
+			}
+		}
+	}
+
+	mergedText := strings.Join(mergedLines, "\n")
+	if mergedText != "" {
+		mergedText += "\n"
+	}
+	if err := os.WriteFile(sourcePath, []byte(mergedText), 0o644); err != nil {
+		return nil, fmt.Errorf("write materials/source.md: %w", err)
+	}
+
+	// Extract chapters & sections with exact 1-based line ranges in materials/source.md.
+	var newLines []string
+	if newContentStartLine <= len(mergedLines) {
+		newLines = mergedLines[newContentStartLine-1:]
+	}
+	chapters := extractChaptersWithLines(newLines, newContentStartLine, func(line int) string {
+		for _, sp := range newSpans {
+			if line >= sp.startLine && line <= sp.endLine {
+				return sp.fileName
+			}
+		}
+		if len(newSpans) > 0 {
+			return newSpans[0].fileName
+		}
+		return "source.md"
+	})
+
+	// Write section files and outline.json.
+	for ci := range chapters {
+		chFile := fmt.Sprintf("%02d_%s.md", ci+1, sanitizeFileName(chapters[ci].Title))
+		chSlice := sliceLines(mergedLines, chapters[ci].StartLine, chapters[ci].EndLine)
+		_ = os.WriteFile(filepath.Join(sectionsDir, chFile), []byte(chSlice+"\n"), 0o644)
+		chapters[ci].SectionFile = "sections/" + chFile
+		for si := range chapters[ci].Sections {
+			sec := &chapters[ci].Sections[si]
+			secFile := fmt.Sprintf("%02d_%02d_%s.md", ci+1, si+1, sanitizeFileName(sec.Title))
+			secSlice := sliceLines(mergedLines, sec.StartLine, sec.EndLine)
+			_ = os.WriteFile(filepath.Join(sectionsDir, secFile), []byte(secSlice+"\n"), 0o644)
+			sec.SectionFile = "sections/" + secFile
+		}
+	}
+
+	outlineDoc := OutlineDoc{
+		CourseID:    course.ID,
+		CourseTitle: course.Title,
+		GeneratedAt: time.Now().Unix(),
+		Files:       fileStatuses,
+		Chapters:    chapters,
+	}
+	outlinePath := filepath.Join(materialsDir, "outline.json")
+	if rawOutline, err := json.MarshalIndent(outlineDoc, "", "  "); err == nil {
+		_ = os.WriteFile(outlinePath, append(rawOutline, '\n'), 0o644)
+	}
+
+	// Materialize nodes in SQLite.
+	createdNodes, err := p.materializeNodes(ctx, course, existingNodes, mergedLines, chapters, fallbackFiles)
+	if err != nil {
+		job.Status = "failed"
+		emit(doneCount, "", "", "写入课程节点失败："+err.Error())
+		return nil, err
+	}
+
+	if len(fallbackFiles) > 0 {
+		job.Status = "partial_fallback"
+	} else {
+		job.Status = "done"
+	}
+	_ = p.Store.UpdateCourseOutlineStatus(ctx, course.ID, "ready")
+	emit(len(sorted), "", "", fmt.Sprintf("导入完成：共处理 %d 份文件，生成 %d 个学习节点（未解析 %d 个）", len(sorted), len(createdNodes), len(fallbackFiles)))
+
+	return &ImportResult{
+		JobID:         job.ID,
+		Course:        course,
+		SourceMDPath:  sourcePath,
+		OutlinePath:   outlinePath,
+		Files:         fileStatuses,
+		CreatedNodes:  createdNodes,
+		FallbackCount: len(fallbackFiles),
+	}, nil
+}
+
+// ImportPastedText imports pasted Markdown or outline text directly into a course.
+func (p *Pipeline) ImportPastedText(ctx context.Context, req ImportRequest, onProgress func(ImportProgress)) (*ImportResult, error) {
+	text := strings.TrimSpace(normalizeLineEndings(req.PastedMarkdown))
+	if text == "" {
+		return nil, errors.New("粘贴的文本内容不能为空")
+	}
+	title := strings.TrimSpace(req.PastedTitle)
+	if title == "" {
+		title = strings.TrimSpace(req.CourseTitle)
+	}
+	if title == "" {
+		title = "粘贴资料"
+	}
+
+	tmpDir, err := os.MkdirTemp("", "forklearn-paste-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp paste dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	fileName := sanitizeFileName(title) + ".md"
+	tmpFile := filepath.Join(tmpDir, fileName)
+	content := text
+	if !hasTopLevelHeading(content) {
+		content = fmt.Sprintf("# %s\n\n%s\n", title, content)
+	}
+	if err := os.WriteFile(tmpFile, []byte(content), 0o644); err != nil {
+		return nil, fmt.Errorf("write temp pasted markdown: %w", err)
+	}
+
+	fileReq := req
+	fileReq.FilePaths = []string{tmpFile}
+	if fileReq.CourseTitle == "" {
+		fileReq.CourseTitle = title
+	}
+	if fileReq.PreferredEngine == "" {
+		fileReq.PreferredEngine = EngineBuiltin
+	}
+	return p.ImportFiles(ctx, fileReq, onProgress)
+}
+
+func (p *Pipeline) parseSingleFile(
+	ctx context.Context,
+	pref EnginePreference,
+	customCmd string,
+	rawPath string,
+	materialsDir string,
+	assetsDir string,
+	assetPrefix string,
+) (string, string, error) {
+	ext := strings.ToLower(filepath.Ext(rawPath))
+
+	// Lossless direct read for Markdown / TXT (with UTF-8 / UTF-16 / GB18030 detection).
+	if ext == ".md" || ext == ".markdown" || ext == ".txt" {
+		md, enc, err := ParseTextFile(rawPath)
+		if err != nil {
+			return "", "builtin:" + enc, err
+		}
+		return md, "builtin:" + enc, nil
+	}
+
+	// Custom command override.
+	if pref == EngineCustom || (strings.TrimSpace(customCmd) != "" && pref != EngineBuiltin) {
+		if p.RuntimeMgr == nil {
+			return "", "custom", errors.New("未初始化运行时管理器，无法执行自定义命令")
+		}
+		tmpOut := filepath.Join(materialsDir, ".conv_"+randomHexID(4))
+		defer os.RemoveAll(tmpOut)
+		md, err := p.RuntimeMgr.ConvertDocument(ctx, "", customCmd, rawPath, tmpOut)
+		return md, "custom", err
+	}
+
+	// Explicit MinerU or MarkItDown.
+	if pref == EngineMinerU || pref == EngineMarkItDown {
+		if p.RuntimeMgr == nil {
+			return "", string(pref), fmt.Errorf("未初始化运行时管理器，无法调用 %s", pref)
+		}
+		tmpOut := filepath.Join(materialsDir, ".conv_"+randomHexID(4))
+		defer os.RemoveAll(tmpOut)
+		tool := runtimeenv.ToolMinerU
+		if pref == EngineMarkItDown {
+			tool = runtimeenv.ToolMarkItDown
+		}
+		md, err := p.RuntimeMgr.ConvertDocument(ctx, tool, "", rawPath, tmpOut)
+		return md, string(pref), err
+	}
+
+	// Explicit Builtin.
+	if pref == EngineBuiltin {
+		return p.parseWithBuiltin(rawPath, ext, assetsDir, assetPrefix)
+	}
+
+	// Fast-path EngineAuto: extract readable text locally in milliseconds before falling back
+	// to installed converters or AI Agent (which is reserved for scanned PDFs / legacy binaries / failures).
+	if pref == EngineAuto {
+		switch ext {
+		case ".docx", ".pptx":
+			if md, used, bErr := p.parseWithBuiltin(rawPath, ext, assetsDir, assetPrefix); bErr == nil && strings.TrimSpace(md) != "" {
+				return md, used, nil
+			}
+			if p.RuntimeMgr != nil {
+				if md2, used2, ok := p.tryInstalledConverters(ctx, rawPath, materialsDir); ok {
+					return md2, used2, nil
+				}
+			}
+			if p.AgentParser != nil {
+				md3, used3, _, aErr := p.AgentParser.Parse(ctx, materialsDir, rawPath, assetsDir, assetPrefix)
+				if aErr == nil {
+					return md3, used3, nil
+				}
+				return "", used3, aErr
+			}
+			return "", "auto", fmt.Errorf("无法解析 %s 文档", filepath.Base(rawPath))
+
+		case ".pdf":
+			if md, bErr := ParsePDFBuiltin(rawPath); bErr == nil && IsReadableText(md) {
+				return md, "builtin:pdf", nil
+			}
+			if p.RuntimeMgr != nil {
+				if md2, used2, ok := p.tryInstalledConverters(ctx, rawPath, materialsDir); ok {
+					return md2, used2, nil
+				}
+			}
+			if p.AgentParser != nil {
+				md3, used3, _, aErr := p.AgentParser.Parse(ctx, materialsDir, rawPath, assetsDir, assetPrefix)
+				if aErr == nil {
+					return md3, used3, nil
+				}
+				return "", "agent", fmt.Errorf("扫描版/复杂 PDF 经 AI Agent 解析失败：%w", aErr)
+			}
+			return "", "auto", errors.New("该 PDF 未能提取可读文本（可能为扫描件），请安装 MinerU/MarkItDown 或配置可用 AI Agent")
+
+		default:
+			if p.RuntimeMgr != nil {
+				if md2, used2, ok := p.tryInstalledConverters(ctx, rawPath, materialsDir); ok {
+					return md2, used2, nil
+				}
+			}
+			if p.AgentParser != nil {
+				md3, used3, _, aErr := p.AgentParser.Parse(ctx, materialsDir, rawPath, assetsDir, assetPrefix)
+				if aErr == nil {
+					return md3, used3, nil
+				}
+				return "", "agent", aErr
+			}
+			return "", "auto", fmt.Errorf("格式 %s 需要 AI Agent 或已安装的 MarkItDown/MinerU 才能解析", ext)
+		}
+	}
+
+	// Explicit EngineAgent.
+	if p.AgentParser != nil {
+		md, used, _, err := p.AgentParser.Parse(ctx, materialsDir, rawPath, assetsDir, assetPrefix)
+		if err == nil {
+			return md, used, nil
+		}
+		// If the agent explicitly emitted PARSE_ERROR, propagate it directly.
+		if errors.Is(err, ErrParseError) {
+			return "", "agent", err
+		}
+		// For PDF: try installed MinerU/MarkItDown first, then readable pure-Go text (never binary mojibake).
+		if ext == ".pdf" {
+			if p.RuntimeMgr != nil {
+				if md2, used2, ok := p.tryInstalledConverters(ctx, rawPath, materialsDir); ok {
+					return md2, used2, nil
+				}
+			}
+			if md3, bErr := ParsePDFBuiltin(rawPath); bErr == nil && IsReadableText(md3) {
+				return md3, "builtin:pdf", nil
+			}
+			return "", "agent", fmt.Errorf("AI Agent 解析 PDF 失败（已禁止回落内置乱码解析）：%w", err)
+		}
+	} else if ext == ".pdf" {
+		// No AgentParser configured: try installed MinerU / MarkItDown if available, never emit binary mojibake.
+		if p.RuntimeMgr != nil {
+			if md2, used2, ok := p.tryInstalledConverters(ctx, rawPath, materialsDir); ok {
+				return md2, used2, nil
+			}
+		}
+		return "", "agent", errors.New("未配置可用 AI Agent 且未安装 MinerU/MarkItDown，PDF 已保留原文件并生成未解析节点")
+	}
+
+	// For DOCX / PPTX when no CLI agent succeeded (and no PARSE_ERROR): try installed converters or reliable pure-Go OOXML.
+	if ext == ".docx" || ext == ".pptx" {
+		return p.parseWithBuiltin(rawPath, ext, assetsDir, assetPrefix)
+	}
+
+	// Legacy .doc / .ppt: try installed MarkItDown/MinerU, otherwise fail cleanly into fallback node.
+	if p.RuntimeMgr != nil {
+		if md2, used2, ok := p.tryInstalledConverters(ctx, rawPath, materialsDir); ok {
+			return md2, used2, nil
+		}
+	}
+	return "", string(pref), fmt.Errorf("格式 %s 需要 AI Agent 或已安装的 MarkItDown/MinerU 才能解析", ext)
+}
+
+func (p *Pipeline) tryInstalledConverters(ctx context.Context, rawPath, materialsDir string) (string, string, bool) {
+	if p.RuntimeMgr == nil {
+		return "", "", false
+	}
+	ext := strings.ToLower(filepath.Ext(rawPath))
+	// Prefer MarkItDown before MinerU so text-based PDFs/Office docs finish in <1s
+	// instead of cold-starting MinerU's heavy OCR models. For scanned PDFs where MarkItDown
+	// yields unreadable/empty text, fall through cleanly to MinerU.
+	for _, tool := range []runtimeenv.ToolID{runtimeenv.ToolMarkItDown, runtimeenv.ToolMinerU} {
+		if st := p.RuntimeMgr.CheckStatus(tool); st.Installed {
+			tmpOut := filepath.Join(materialsDir, ".conv_"+randomHexID(4))
+			md, err := p.RuntimeMgr.ConvertDocument(ctx, tool, "", rawPath, tmpOut)
+			_ = os.RemoveAll(tmpOut)
+			if err == nil && strings.TrimSpace(md) != "" {
+				if ext == ".pdf" && tool == runtimeenv.ToolMarkItDown && !IsReadableText(md) {
+					continue
+				}
+				return md, string(tool), true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func (p *Pipeline) parseWithBuiltin(rawPath, ext, assetsDir, assetPrefix string) (string, string, error) {
+	switch ext {
+	case ".docx":
+		md, _, err := ParseDOCX(rawPath, assetsDir, assetPrefix)
+		return md, "builtin:docx", err
+	case ".pptx":
+		md, _, err := ParsePPTX(rawPath, assetsDir, assetPrefix)
+		return md, "builtin:pptx", err
+	case ".pdf":
+		md, err := ParsePDFBuiltin(rawPath)
+		return md, "builtin:pdf", err
+	default:
+		return "", "builtin", fmt.Errorf("内置纯 Go 解析器不支持旧版二进制格式 %s", ext)
+	}
+}
+
+func (p *Pipeline) ensureCourse(ctx context.Context, req ImportRequest, fallbackTitle string) (model.Course, []model.Node, error) {
+	if strings.TrimSpace(req.CourseID) != "" {
+		c, err := p.Store.GetCourse(ctx, req.CourseID)
+		if err != nil {
+			return model.Course{}, nil, fmt.Errorf("load target course: %w", err)
+		}
+		nodes, err := p.Store.ListNodes(ctx, c.ID)
+		if err != nil {
+			return model.Course{}, nil, fmt.Errorf("list target course nodes: %w", err)
+		}
+		return *c, nodes, nil
+	}
+
+	title := strings.TrimSpace(req.CourseTitle)
+	if title == "" {
+		title = fallbackTitle
+	}
+	courseID := "course_" + randomHexID(6)
+	c := model.Course{
+		ID:            courseID,
+		Title:         title,
+		Description:   strings.TrimSpace(req.CourseDesc),
+		DirName:       courseID,
+		OutlineStatus: "planning",
+	}
+	if err := p.Store.CreateCourse(ctx, c); err != nil {
+		return model.Course{}, nil, err
+	}
+	return c, nil, nil
+}
+
+func (p *Pipeline) materializeNodes(
+	ctx context.Context,
+	course model.Course,
+	existingNodes []model.Node,
+	mergedLines []string,
+	chapters []OutlineEntry,
+	fallbackFiles []FileStatus,
+) ([]model.Node, error) {
+	var created []model.Node
+
+	// Locate or create root node.
+	var rootID string
+	maxOrder := 0
+	for _, n := range existingNodes {
+		if n.Kind == model.NodeKindRoot && rootID == "" {
+			rootID = n.ID
+		}
+		if n.OrderIndex > maxOrder {
+			maxOrder = n.OrderIndex
+		}
+	}
+	if rootID == "" {
+		rootID = "node_" + randomHexID(6)
+		summary := course.Description
+		if summary == "" {
+			summary = RootSummary(len(chapters), len(fallbackFiles))
+		}
+		rootNode := model.Node{
+			ID:              rootID,
+			CourseID:        course.ID,
+			TrunkAncestorID: rootID,
+			Kind:            model.NodeKindRoot,
+			OrderIndex:      0,
+			Title:           course.Title,
+			Summary:         summary,
+			ContentMD:       fmt.Sprintf("# %s\n\n%s\n", course.Title, summary),
+			GenStatus:       model.GenStatusIdle,
+			LearnStatus:     model.LearnStatusTodo,
+		}
+		if err := p.Store.CreateNode(ctx, rootNode); err != nil {
+			return nil, err
+		}
+		created = append(created, rootNode)
+	}
+
+	nextOrder := maxOrder + 1
+	for _, ch := range chapters {
+		chID := "node_" + randomHexID(6)
+		chContent := sliceLines(mergedLines, ch.StartLine, ch.EndLine)
+		chNode := model.Node{
+			ID:              chID,
+			CourseID:        course.ID,
+			ParentID:        rootID,
+			TrunkAncestorID: chID,
+			Kind:            model.NodeKindChapter,
+			OrderIndex:      nextOrder,
+			Title:           ch.Title,
+			Summary:         summarizeMarkdown(chContent, ch.SourceFile),
+			SourceFile:      ch.SourceFile,
+			SourceStartLine: ch.StartLine,
+			SourceEndLine:   ch.EndLine,
+			ContentMD:       chContent,
+			GenStatus:       model.GenStatusIdle,
+			LearnStatus:     model.LearnStatusTodo,
+		}
+		nextOrder++
+		if err := p.Store.CreateNode(ctx, chNode); err != nil {
+			return nil, err
+		}
+		created = append(created, chNode)
+
+		for _, sec := range ch.Sections {
+			secID := "node_" + randomHexID(6)
+			secContent := sliceLines(mergedLines, sec.StartLine, sec.EndLine)
+			secNode := model.Node{
+				ID:              secID,
+				CourseID:        course.ID,
+				ParentID:        chID,
+				TrunkAncestorID: secID,
+				Kind:            model.NodeKindSection,
+				OrderIndex:      nextOrder,
+				Title:           sec.Title,
+				Summary:         summarizeMarkdown(secContent, sec.SourceFile),
+				SourceFile:      sec.SourceFile,
+				SourceStartLine: sec.StartLine,
+				SourceEndLine:   sec.EndLine,
+				ContentMD:       secContent,
+				GenStatus:       model.GenStatusIdle,
+				LearnStatus:     model.LearnStatusTodo,
+			}
+			nextOrder++
+			if err := p.Store.CreateNode(ctx, secNode); err != nil {
+				return nil, err
+			}
+			created = append(created, secNode)
+		}
+	}
+
+	// Create fallback nodes (is_fallback_node = true) for files that failed to parse.
+	for _, fb := range fallbackFiles {
+		fbID := "node_" + randomHexID(6)
+		title := FallbackNodeTitle(fb.FileName)
+		content := FallbackNodeContent(fb.FileName, fb.Error)
+		fbNode := model.Node{
+			ID:              fbID,
+			CourseID:        course.ID,
+			ParentID:        rootID,
+			TrunkAncestorID: fbID,
+			Kind:            model.NodeKindChapter,
+			OrderIndex:      nextOrder,
+			Title:           title,
+			Summary:         FallbackNodeSummary(fb.Error),
+			SourceFile:      fb.FileName,
+			ContentMD:       content,
+			IsFallbackNode:  true,
+			GenStatus:       model.GenStatusFailed,
+			GenError:        fb.Error,
+			LearnStatus:     model.LearnStatusTodo,
+		}
+		nextOrder++
+		if err := p.Store.CreateNode(ctx, fbNode); err != nil {
+			return nil, err
+		}
+		created = append(created, fbNode)
+	}
+
+	return created, nil
+}
+
+func hasTopLevelHeading(md string) bool {
+	inFence := false
+	for _, line := range strings.Split(md, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if !inFence && strings.HasPrefix(trimmed, "# ") {
+			return true
+		}
+	}
+	return false
+}
+
+// extractChaptersWithLines parses # chapters and ## sections from lines (starting at baseLine, 1-based)
+// while ignoring headings inside fenced code blocks, returning exact 1-based StartLine and EndLine.
+func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(int) string) []OutlineEntry {
+	if len(lines) == 0 {
+		return nil
+	}
+
+	type headingHit struct {
+		level int
+		title string
+		line  int // 1-based global line in source.md
+	}
+	var hits []headingHit
+	inFence := false
+	for i, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "# ") {
+			hits = append(hits, headingHit{
+				level: 1,
+				title: strings.TrimSpace(strings.TrimPrefix(trimmed, "# ")),
+				line:  baseLine + i,
+			})
+		} else if strings.HasPrefix(trimmed, "## ") {
+			hits = append(hits, headingHit{
+				level: 2,
+				title: strings.TrimSpace(strings.TrimPrefix(trimmed, "## ")),
+				line:  baseLine + i,
+			})
+		}
+	}
+
+	lastGlobalLine := baseLine + len(lines) - 1
+	if len(hits) == 0 {
+		return []OutlineEntry{{
+			Title:      "导入内容",
+			Kind:       model.NodeKindChapter,
+			SourceFile: sourceForLine(baseLine),
+			StartLine:  baseLine,
+			EndLine:    lastGlobalLine,
+		}}
+	}
+
+	var chapters []OutlineEntry
+	for idx, h := range hits {
+		if h.level == 1 {
+			endLine := lastGlobalLine
+			for j := idx + 1; j < len(hits); j++ {
+				if hits[j].level == 1 {
+					endLine = trimTrailingBlankLine(lines, baseLine, hits[j].line-1)
+					break
+				}
+			}
+			chapters = append(chapters, OutlineEntry{
+				Title:      h.title,
+				Kind:       model.NodeKindChapter,
+				SourceFile: sourceForLine(h.line),
+				StartLine:  h.line,
+				EndLine:    endLine,
+			})
+		} else if h.level == 2 {
+			if len(chapters) == 0 {
+				chapters = append(chapters, OutlineEntry{
+					Title:      "导入章节",
+					Kind:       model.NodeKindChapter,
+					SourceFile: sourceForLine(baseLine),
+					StartLine:  baseLine,
+					EndLine:    lastGlobalLine,
+				})
+			}
+			curCh := &chapters[len(chapters)-1]
+			endLine := curCh.EndLine
+			for j := idx + 1; j < len(hits); j++ {
+				if hits[j].level <= 2 {
+					endLine = trimTrailingBlankLine(lines, baseLine, hits[j].line-1)
+					break
+				}
+			}
+			curCh.Sections = append(curCh.Sections, OutlineEntry{
+				Title:      h.title,
+				Kind:       model.NodeKindSection,
+				SourceFile: sourceForLine(h.line),
+				StartLine:  h.line,
+				EndLine:    endLine,
+			})
+		}
+	}
+	return chapters
+}
+
+func trimTrailingBlankLine(lines []string, baseLine, globalEnd int) int {
+	for globalEnd > baseLine {
+		idx := globalEnd - baseLine
+		if idx >= 0 && idx < len(lines) && strings.TrimSpace(lines[idx]) == "" {
+			globalEnd--
+			continue
+		}
+		break
+	}
+	return globalEnd
+}
+
+func sliceLines(allLines []string, startLine, endLine int) string {
+	if startLine < 1 {
+		startLine = 1
+	}
+	if endLine > len(allLines) {
+		endLine = len(allLines)
+	}
+	if startLine > endLine || len(allLines) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.Join(allLines[startLine-1:endLine], "\n"))
+}
+
+func summarizeMarkdown(md, sourceFile string) string {
+	for _, line := range strings.Split(md, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "![") || strings.HasPrefix(trimmed, "```") {
+			continue
+		}
+		runes := []rune(trimmed)
+		if len(runes) > 72 {
+			return string(runes[:72]) + "…"
+		}
+		return trimmed
+	}
+	if sourceFile != "" {
+		return "来自 " + sourceFile
+	}
+	return ""
+}
+
+func defaultCourseTitleFromFiles(paths []string) string {
+	if len(paths) == 0 {
+		return "新导入课程"
+	}
+	base := filepath.Base(paths[0])
+	name := strings.TrimSuffix(base, filepath.Ext(base))
+	if name == "" {
+		return "新导入课程"
+	}
+	return name
+}

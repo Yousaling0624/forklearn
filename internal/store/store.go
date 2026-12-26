@@ -3,102 +3,92 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"forklearn/internal/config"
+	"forklearn/internal/model"
 
 	_ "modernc.org/sqlite"
 )
 
-const schemaSQL = `
-PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = WAL;
-
-CREATE TABLE IF NOT EXISTS courses (
-    id          TEXT PRIMARY KEY,
-    title       TEXT NOT NULL,
-    description TEXT DEFAULT '',
-    work_dir    TEXT NOT NULL,
-    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS nodes (
-    id          TEXT PRIMARY KEY,
-    course_id   TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
-    parent_id   TEXT REFERENCES nodes(id) ON DELETE CASCADE,
-    pi_entry_id TEXT DEFAULT '',
-    node_type   TEXT NOT NULL CHECK (node_type IN ('trunk', 'sub', 'fork')),
-    title       TEXT NOT NULL,
-    content_md  TEXT DEFAULT '',
-    branch_sum  TEXT DEFAULT '',
-    is_done     INTEGER DEFAULT 0,
-    order_index INTEGER DEFAULT 0,
-    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_nodes_course_parent ON nodes(course_id, parent_id);
-`
-
-// NodeType distinguishes trunk chapters, sub-sections, and forked Q&A branches.
-type NodeType string
-
-const (
-	NodeTypeTrunk NodeType = "trunk"
-	NodeTypeSub   NodeType = "sub"
-	NodeTypeFork  NodeType = "fork"
-)
-
-// Course represents a learning course and its isolated local workspace.
-type Course struct {
-	ID          string
-	Title       string
-	Description string
-	WorkDir     string
-	CreatedAt   time.Time
-}
-
-// Node represents a node in the learning tree (trunk, sub-section, or fork).
-type Node struct {
-	ID         string
-	CourseID   string
-	ParentID   string
-	PiEntryID  string
-	NodeType   NodeType
-	Title      string
-	ContentMD  string
-	BranchSum  string
-	IsDone     bool
-	OrderIndex int
-	CreatedAt  time.Time
-	Children   []*Node
-}
-
-// Store wraps pure-Go SQLite persistence for courses and learning tree nodes.
+// Store wraps the SQLite database handle and the active ForkLearn data directory.
 type Store struct {
-	db *sql.DB
+	db      *sql.DB
+	dataDir string
 }
 
-// Open initializes (or opens) the SQLite database at dbPath and applies migrations.
-func Open(ctx context.Context, dbPath string) (*Store, error) {
-	if dbPath != ":memory:" {
-		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
-			return nil, fmt.Errorf("create db directory %s: %w", filepath.Dir(dbPath), err)
+// Open initializes the SQLite database inside dataDir with WAL, foreign keys, and FTS5 migrations.
+func Open(ctx context.Context, dataDir string) (*Store, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return nil, errors.New("dataDir cannot be empty")
+	}
+	absDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("abs dataDir: %w", err)
+	}
+	if err := config.EnsureDataLayout(absDir); err != nil {
+		return nil, err
+	}
+
+	dbPath := filepath.Join(absDir, "forklearn.db")
+	dsn := buildSQLiteDSN(dbPath)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Single writer connection keeps WAL & foreign keys deterministic without lock contention.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := applyPragmas(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := runMigrations(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	return &Store{
+		db:      db,
+		dataDir: absDir,
+	}, nil
+}
+
+func buildSQLiteDSN(dbPath string) string {
+	slashPath := filepath.ToSlash(dbPath)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	u := url.URL{
+		Scheme: "file",
+		Path:   slashPath,
+	}
+	q := u.Query()
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "busy_timeout(5000)")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func applyPragmas(ctx context.Context, db *sql.DB) error {
+	for _, stmt := range []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA foreign_keys=ON;",
+		"PRAGMA busy_timeout=5000;",
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("exec %q: %w", stmt, err)
 		}
 	}
-
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
-	}
-	db.SetMaxOpenConns(1)
-
-	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("apply sqlite schema: %w", err)
-	}
-
-	return &Store{db: db}, nil
+	return nil
 }
 
 // Close closes the underlying SQLite connection.
@@ -109,189 +99,341 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// CreateCourse inserts a new course record.
-func (s *Store) CreateCourse(ctx context.Context, c Course) error {
-	_, err := s.db.ExecContext(
-		ctx,
-		`INSERT INTO courses (id, title, description, work_dir) VALUES (?, ?, ?, ?)`,
-		c.ID, c.Title, c.Description, c.WorkDir,
-	)
-	if err != nil {
-		return fmt.Errorf("create course %s: %w", c.ID, err)
-	}
-	return nil
+// DB exposes the underlying *sql.DB for advanced package queries and tests.
+func (s *Store) DB() *sql.DB {
+	return s.db
 }
 
-// ListCourses returns all courses ordered by creation time descending.
-func (s *Store) ListCourses(ctx context.Context) ([]Course, error) {
-	rows, err := s.db.QueryContext(
-		ctx,
-		`SELECT id, title, description, work_dir, created_at FROM courses ORDER BY created_at DESC`,
-	)
+// DataDir returns the root data directory backing this store.
+func (s *Store) DataDir() string {
+	return s.dataDir
+}
+
+// CourseDir returns the on-disk root directory for a course's dir_name.
+func (s *Store) CourseDir(dirName string) string {
+	return filepath.Join(s.dataDir, "courses", dirName)
+}
+
+// CourseMaterialsDir returns the read-only materials directory for a course.
+func (s *Store) CourseMaterialsDir(dirName string) string {
+	return filepath.Join(s.CourseDir(dirName), "materials")
+}
+
+// ListCourses returns all courses ordered by creation time descending (builtin seed last if newer courses exist).
+func (s *Store) ListCourses(ctx context.Context) ([]model.Course, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, title, description, dir_name, outline_status, is_builtin_seed, created_at, updated_at
+		FROM courses
+		ORDER BY created_at DESC, id ASC
+	`)
 	if err != nil {
 		return nil, fmt.Errorf("list courses: %w", err)
 	}
 	defer rows.Close()
 
-	var courses []Course
+	var out []model.Course
 	for rows.Next() {
-		var c Course
-		if err := rows.Scan(&c.ID, &c.Title, &c.Description, &c.WorkDir, &c.CreatedAt); err != nil {
+		var c model.Course
+		var seedInt int
+		if err := rows.Scan(&c.ID, &c.Title, &c.Description, &c.DirName, &c.OutlineStatus, &seedInt, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan course: %w", err)
 		}
-		courses = append(courses, c)
+		c.IsBuiltinSeed = seedInt != 0
+		out = append(out, c)
 	}
-	return courses, rows.Err()
+	return out, rows.Err()
 }
 
 // GetCourse fetches a course by ID.
-func (s *Store) GetCourse(ctx context.Context, id string) (Course, error) {
-	var c Course
-	err := s.db.QueryRowContext(
-		ctx,
-		`SELECT id, title, description, work_dir, created_at FROM courses WHERE id = ?`,
-		id,
-	).Scan(&c.ID, &c.Title, &c.Description, &c.WorkDir, &c.CreatedAt)
+func (s *Store) GetCourse(ctx context.Context, courseID string) (*model.Course, error) {
+	var c model.Course
+	var seedInt int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, title, description, dir_name, outline_status, is_builtin_seed, created_at, updated_at
+		FROM courses WHERE id = ?
+	`, courseID).Scan(&c.ID, &c.Title, &c.Description, &c.DirName, &c.OutlineStatus, &seedInt, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
-		return Course{}, fmt.Errorf("get course %s: %w", id, err)
+		return nil, err
 	}
-	return c, nil
+	c.IsBuiltinSeed = seedInt != 0
+	return &c, nil
 }
 
-// CreateNode inserts a new node into the learning tree.
-func (s *Store) CreateNode(ctx context.Context, n Node) error {
-	var parentID any
-	if n.ParentID != "" {
-		parentID = n.ParentID
+// CreateCourse inserts a new course and creates its standard disk directories (raw, materials, assets).
+func (s *Store) CreateCourse(ctx context.Context, c model.Course) error {
+	now := time.Now().Unix()
+	if c.CreatedAt == 0 {
+		c.CreatedAt = now
 	}
-	done := 0
-	if n.IsDone {
-		done = 1
+	if c.UpdatedAt == 0 {
+		c.UpdatedAt = now
 	}
-	_, err := s.db.ExecContext(
-		ctx,
-		`INSERT INTO nodes (id, course_id, parent_id, pi_entry_id, node_type, title, content_md, branch_sum, is_done, order_index)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.ID, n.CourseID, parentID, n.PiEntryID, string(n.NodeType), n.Title, n.ContentMD, n.BranchSum, done, n.OrderIndex,
-	)
+	if c.OutlineStatus == "" {
+		c.OutlineStatus = "idle"
+	}
+	if c.DirName == "" {
+		c.DirName = c.ID
+	}
+
+	if err := ensureCourseDiskDirs(s.CourseDir(c.DirName)); err != nil {
+		return err
+	}
+
+	seedInt := 0
+	if c.IsBuiltinSeed {
+		seedInt = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO courses(id, title, description, dir_name, outline_status, is_builtin_seed, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, c.ID, c.Title, c.Description, c.DirName, c.OutlineStatus, seedInt, c.CreatedAt, c.UpdatedAt)
 	if err != nil {
-		return fmt.Errorf("create node %s: %w", n.ID, err)
+		return fmt.Errorf("insert course: %w", err)
 	}
 	return nil
 }
 
-// GetNode retrieves a single node by ID.
-func (s *Store) GetNode(ctx context.Context, id string) (*Node, error) {
-	var n Node
-	var parentID sql.NullString
-	var nodeType string
-	var isDone int
-
-	err := s.db.QueryRowContext(
-		ctx,
-		`SELECT id, course_id, parent_id, pi_entry_id, node_type, title, content_md, branch_sum, is_done, order_index, created_at
-		 FROM nodes WHERE id = ?`,
-		id,
-	).Scan(
-		&n.ID, &n.CourseID, &parentID, &n.PiEntryID, &nodeType,
-		&n.Title, &n.ContentMD, &n.BranchSum, &isDone, &n.OrderIndex, &n.CreatedAt,
-	)
+// DeleteCourse transactionally removes a course (cascading nodes, messages, quick_asks, exercises, nodes_fts)
+// and deletes its on-disk directory under courses/<dir_name>.
+func (s *Store) DeleteCourse(ctx context.Context, courseID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("get node %s: %w", id, err)
+		return fmt.Errorf("begin delete course: %w", err)
 	}
-	n.ParentID = parentID.String
-	n.NodeType = NodeType(nodeType)
-	n.IsDone = isDone != 0
-	return &n, nil
+
+	var dirName string
+	err = tx.QueryRowContext(ctx, `SELECT dir_name FROM courses WHERE id = ?`, courseID).Scan(&dirName)
+	if err != nil {
+		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("course not found: %s", courseID)
+		}
+		return fmt.Errorf("lookup course dir_name: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM courses WHERE id = ?`, courseID); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("delete course rows: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete course: %w", err)
+	}
+
+	if strings.TrimSpace(dirName) != "" {
+		coursePath := s.CourseDir(dirName)
+		if err := os.RemoveAll(coursePath); err != nil {
+			return fmt.Errorf("remove course directory %s: %w", coursePath, err)
+		}
+	}
+	return nil
 }
 
-// ListCourseNodes returns all flat nodes belonging to a course ordered by order_index, created_at.
-func (s *Store) ListCourseNodes(ctx context.Context, courseID string) ([]*Node, error) {
-	rows, err := s.db.QueryContext(
-		ctx,
-		`SELECT id, course_id, parent_id, pi_entry_id, node_type, title, content_md, branch_sum, is_done, order_index, created_at
-		 FROM nodes WHERE course_id = ? ORDER BY order_index ASC, created_at ASC`,
-		courseID,
+// CreateNode inserts a new node row into the nodes table (and triggers FTS5 indexing).
+func (s *Store) CreateNode(ctx context.Context, n model.Node) error {
+	now := time.Now().Unix()
+	if n.CreatedAt == 0 {
+		n.CreatedAt = now
+	}
+	if n.UpdatedAt == 0 {
+		n.UpdatedAt = now
+	}
+	if n.Kind == "" {
+		n.Kind = model.NodeKindSection
+	}
+	if n.ObjectivesJSON == "" {
+		n.ObjectivesJSON = "[]"
+	}
+	if n.GenStatus == "" {
+		n.GenStatus = model.GenStatusIdle
+	}
+	if n.LearnStatus == "" {
+		n.LearnStatus = model.LearnStatusTodo
+	}
+	if n.OriginType == "" {
+		n.OriginType = "node"
+	}
+	if n.QuoteAnchorJSON == "" {
+		n.QuoteAnchorJSON = "{}"
+	}
+	fallbackInt := 0
+	if n.IsFallbackNode {
+		fallbackInt = 1
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO nodes(
+			id, course_id, parent_id, trunk_ancestor_id,
+			kind, order_index, title, summary, objectives_json,
+			source_file, source_start_line, source_end_line, content_md,
+			is_fallback_node, gen_status, gen_error, learn_status,
+			origin_type, origin_ref_id, quote_text, quote_anchor_json,
+			pi_session_file, pi_entry_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		n.ID, n.CourseID, nullableString(n.ParentID), nullableString(n.TrunkAncestorID),
+		string(n.Kind), n.OrderIndex, n.Title, n.Summary, n.ObjectivesJSON,
+		n.SourceFile, n.SourceStartLine, n.SourceEndLine, n.ContentMD,
+		fallbackInt, string(n.GenStatus), n.GenError, string(n.LearnStatus),
+		n.OriginType, n.OriginRefID, n.QuoteText, n.QuoteAnchorJSON,
+		n.PiSessionFile, n.PiEntryID, n.CreatedAt, n.UpdatedAt,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("list nodes for course %s: %w", courseID, err)
+		return fmt.Errorf("insert node: %w", err)
+	}
+	return nil
+}
+
+// ListNodes returns all nodes for a course ordered by kind hierarchy and order_index.
+func (s *Store) ListNodes(ctx context.Context, courseID string) ([]model.Node, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			id, course_id, COALESCE(parent_id, ''), COALESCE(trunk_ancestor_id, ''),
+			kind, order_index, title, summary, objectives_json,
+			source_file, source_start_line, source_end_line, content_md,
+			is_fallback_node, gen_status, gen_error, learn_status,
+			origin_type, origin_ref_id, quote_text, quote_anchor_json,
+			pi_session_file, pi_entry_id, created_at, updated_at
+		FROM nodes
+		WHERE course_id = ?
+		ORDER BY order_index ASC, created_at ASC, id ASC
+	`, courseID)
+	if err != nil {
+		return nil, fmt.Errorf("list nodes: %w", err)
 	}
 	defer rows.Close()
 
-	var nodes []*Node
+	var out []model.Node
 	for rows.Next() {
-		var n Node
-		var parentID sql.NullString
-		var nodeType string
-		var isDone int
+		var n model.Node
+		var kindStr, genStr, learnStr string
+		var fallbackInt int
 		if err := rows.Scan(
-			&n.ID, &n.CourseID, &parentID, &n.PiEntryID, &nodeType,
-			&n.Title, &n.ContentMD, &n.BranchSum, &isDone, &n.OrderIndex, &n.CreatedAt,
+			&n.ID, &n.CourseID, &n.ParentID, &n.TrunkAncestorID,
+			&kindStr, &n.OrderIndex, &n.Title, &n.Summary, &n.ObjectivesJSON,
+			&n.SourceFile, &n.SourceStartLine, &n.SourceEndLine, &n.ContentMD,
+			&fallbackInt, &genStr, &n.GenError, &learnStr,
+			&n.OriginType, &n.OriginRefID, &n.QuoteText, &n.QuoteAnchorJSON,
+			&n.PiSessionFile, &n.PiEntryID, &n.CreatedAt, &n.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan node: %w", err)
 		}
-		n.ParentID = parentID.String
-		n.NodeType = NodeType(nodeType)
-		n.IsDone = isDone != 0
-		nodes = append(nodes, &n)
+		n.Kind = model.NodeKind(kindStr)
+		n.GenStatus = model.GenStatus(genStr)
+		n.LearnStatus = model.LearnStatus(learnStr)
+		n.IsFallbackNode = fallbackInt != 0
+		out = append(out, n)
 	}
-	return nodes, rows.Err()
+	return out, rows.Err()
 }
 
-// BuildTree converts flat adjacency-list nodes into a rooted forest.
-func BuildTree(flat []*Node) []*Node {
-	byID := make(map[string]*Node, len(flat))
-	for _, n := range flat {
-		n.Children = nil
-		byID[n.ID] = n
+// ListMessages returns all conversation messages for a node in chronological order.
+func (s *Store) ListMessages(ctx context.Context, nodeID string) ([]model.Message, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, node_id, role, content_md, engine_used, pi_entry_id, is_offline_fallback, created_at
+		FROM messages
+		WHERE node_id = ?
+		ORDER BY created_at ASC, rowid ASC
+	`, nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("list messages: %w", err)
 	}
+	defer rows.Close()
 
-	var roots []*Node
-	for _, n := range flat {
-		if n.ParentID == "" {
-			roots = append(roots, n)
-			continue
+	var out []model.Message
+	for rows.Next() {
+		var m model.Message
+		var offlineInt int
+		if err := rows.Scan(&m.ID, &m.NodeID, &m.Role, &m.ContentMD, &m.EngineUsed, &m.PiEntryID, &offlineInt, &m.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan message: %w", err)
 		}
-		if parent, ok := byID[n.ParentID]; ok {
-			parent.Children = append(parent.Children, n)
-		} else {
-			roots = append(roots, n)
+		m.IsOfflineFallback = offlineInt != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ListQuickAsks returns all QuickAsk records for a node.
+func (s *Store) ListQuickAsks(ctx context.Context, nodeID string) ([]model.QuickAsk, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, course_id, node_id, target_type, target_id, quote_text, prefix_text, suffix_text, occurrence, question, answer_md, engine_used, created_at
+		FROM quick_asks
+		WHERE node_id = ?
+		ORDER BY created_at ASC, id ASC
+	`, nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("list quick_asks: %w", err)
+	}
+	defer rows.Close()
+
+	var out []model.QuickAsk
+	for rows.Next() {
+		var qa model.QuickAsk
+		if err := rows.Scan(
+			&qa.ID, &qa.CourseID, &qa.NodeID, &qa.TargetType, &qa.TargetID,
+			&qa.QuoteText, &qa.PrefixText, &qa.SuffixText, &qa.Occurrence,
+			&qa.Question, &qa.AnswerMD, &qa.EngineUsed, &qa.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan quick_ask: %w", err)
+		}
+		out = append(out, qa)
+	}
+	return out, rows.Err()
+}
+
+// ListExercises returns all exercises for a course (or filtered to a nodeID when non-empty).
+func (s *Store) ListExercises(ctx context.Context, courseID, nodeID string) ([]model.Exercise, error) {
+	query := `
+		SELECT id, course_id, node_id, COALESCE(parent_exercise_id, ''), origin, q_type, difficulty,
+		       stem_md, options_json, answer_md, analysis_md, user_answer, ai_feedback_md, status, dedup_hash, created_at, updated_at
+		FROM exercises
+		WHERE course_id = ?
+	`
+	args := []any{courseID}
+	if strings.TrimSpace(nodeID) != "" {
+		query += ` AND node_id = ?`
+		args = append(args, nodeID)
+	}
+	query += ` ORDER BY created_at ASC, id ASC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list exercises: %w", err)
+	}
+	defer rows.Close()
+
+	var out []model.Exercise
+	for rows.Next() {
+		var ex model.Exercise
+		if err := rows.Scan(
+			&ex.ID, &ex.CourseID, &ex.NodeID, &ex.ParentExerciseID, &ex.Origin, &ex.QType, &ex.Difficulty,
+			&ex.StemMD, &ex.OptionsJSON, &ex.AnswerMD, &ex.AnalysisMD, &ex.UserAnswer, &ex.AIFeedbackMD,
+			&ex.Status, &ex.DedupHash, &ex.CreatedAt, &ex.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan exercise: %w", err)
+		}
+		out = append(out, ex)
+	}
+	return out, rows.Err()
+}
+
+func ensureCourseDiskDirs(courseDir string) error {
+	for _, sub := range []string{
+		courseDir,
+		filepath.Join(courseDir, "raw"),
+		filepath.Join(courseDir, "materials"),
+		filepath.Join(courseDir, "materials", "sections"),
+		filepath.Join(courseDir, "assets"),
+	} {
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			return fmt.Errorf("create course dir %s: %w", sub, err)
 		}
 	}
-	return roots
-}
-
-// UpdateNodeContent updates cached Markdown content and optional Pi entry ID.
-func (s *Store) UpdateNodeContent(ctx context.Context, id, contentMD, piEntryID string) error {
-	_, err := s.db.ExecContext(
-		ctx,
-		`UPDATE nodes SET content_md = ?, pi_entry_id = COALESCE(NULLIF(?, ''), pi_entry_id) WHERE id = ?`,
-		contentMD, piEntryID, id,
-	)
-	if err != nil {
-		return fmt.Errorf("update node content %s: %w", id, err)
-	}
 	return nil
 }
 
-// MarkNodeDone sets the completion state of a node.
-func (s *Store) MarkNodeDone(ctx context.Context, id string, done bool) error {
-	v := 0
-	if done {
-		v = 1
+func nullableString(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET is_done = ? WHERE id = ?`, v, id)
-	if err != nil {
-		return fmt.Errorf("mark node done %s: %w", id, err)
-	}
-	return nil
-}
-
-// SetBranchSummary stores the distilled branch summary when returning to the trunk.
-func (s *Store) SetBranchSummary(ctx context.Context, id, summary string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET branch_sum = ? WHERE id = ?`, summary, id)
-	if err != nil {
-		return fmt.Errorf("set branch summary %s: %w", id, err)
-	}
-	return nil
+	return s
 }

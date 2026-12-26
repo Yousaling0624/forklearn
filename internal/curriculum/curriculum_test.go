@@ -1,0 +1,485 @@
+package curriculum_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"forklearn/internal/ai"
+	"forklearn/internal/curriculum"
+	"forklearn/internal/model"
+	"forklearn/internal/store"
+)
+
+type mockEngine struct {
+	id       string
+	streamFn func(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error
+	structFn func(ctx context.Context, req ai.StructuredRequest) (string, error)
+}
+
+func (m *mockEngine) ID() string          { return m.id }
+func (m *mockEngine) DisplayName() string { return m.id }
+func (m *mockEngine) StreamChat(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error {
+	if m.streamFn != nil {
+		return m.streamFn(ctx, req, onChunk)
+	}
+	return nil
+}
+func (m *mockEngine) GenerateStructured(ctx context.Context, req ai.StructuredRequest) (string, error) {
+	if m.structFn != nil {
+		return m.structFn(ctx, req)
+	}
+	return "", errors.New("not implemented")
+}
+
+func setupTestCourse(t *testing.T, sourceMD string) (*store.Store, model.Course) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	c := model.Course{
+		ID:            "course_test",
+		Title:         "测试课程",
+		Description:   "M4 自动化测试课程",
+		DirName:       "course_test",
+		OutlineStatus: "ready",
+	}
+	if err := st.CreateCourse(ctx, c); err != nil {
+		t.Fatalf("create course: %v", err)
+	}
+	if sourceMD != "" {
+		p := filepath.Join(st.CourseMaterialsDir(c.DirName), "source.md")
+		if err := os.WriteFile(p, []byte(sourceMD), 0o644); err != nil {
+			t.Fatalf("write source.md: %v", err)
+		}
+	}
+	return st, c
+}
+
+func TestQueuePriorityPreemptionPromote(t *testing.T) {
+	sourceMD := strings.Join([]string{
+		"# 第一章 基础概念",
+		"## 节1 向量空间",
+		"向量空间的定义与基本公理。",
+		"## 节2 内积与范数",
+		"内积诱导范数与柯西施瓦茨不等式。",
+		"## 节3 特征值分解",
+		"方阵的特征值与特征向量求解方法。",
+		"## 节4 奇异值分解",
+		"任意矩阵的奇异值分解及其几何意义。",
+	}, "\n")
+	st, c := setupTestCourse(t, sourceMD)
+	ctx := context.Background()
+
+	root := model.Node{ID: "root", CourseID: c.ID, TrunkAncestorID: "root", Kind: model.NodeKindRoot, OrderIndex: 0, Title: c.Title}
+	ch1 := model.Node{ID: "ch1", CourseID: c.ID, ParentID: "root", TrunkAncestorID: "ch1", Kind: model.NodeKindChapter, OrderIndex: 1, Title: "第一章 基础概念"}
+	sec1 := model.Node{ID: "sec1", CourseID: c.ID, ParentID: "ch1", TrunkAncestorID: "sec1", Kind: model.NodeKindSection, OrderIndex: 2, Title: "节1 向量空间", SourceStartLine: 2, SourceEndLine: 3}
+	sec2 := model.Node{ID: "sec2", CourseID: c.ID, ParentID: "ch1", TrunkAncestorID: "sec2", Kind: model.NodeKindSection, OrderIndex: 3, Title: "节2 内积与范数", SourceStartLine: 4, SourceEndLine: 5}
+	sec3 := model.Node{ID: "sec3", CourseID: c.ID, ParentID: "ch1", TrunkAncestorID: "sec3", Kind: model.NodeKindSection, OrderIndex: 4, Title: "节3 特征值分解", SourceStartLine: 6, SourceEndLine: 7}
+	sec4 := model.Node{ID: "sec4", CourseID: c.ID, ParentID: "ch1", TrunkAncestorID: "sec4", Kind: model.NodeKindSection, OrderIndex: 5, Title: "节4 奇异值分解", SourceStartLine: 8, SourceEndLine: 9}
+	for _, n := range []model.Node{root, ch1, sec1, sec2, sec3, sec4} {
+		if err := st.CreateNode(ctx, n); err != nil {
+			t.Fatalf("create node %s: %v", n.ID, err)
+		}
+	}
+
+	sec1Started := make(chan struct{})
+	releaseSec1 := make(chan struct{})
+	allDone := make(chan struct{})
+
+	var mu sync.Mutex
+	var execOrder []string
+
+	eng := &mockEngine{
+		id: "mock:channel",
+		streamFn: func(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error {
+			mu.Lock()
+			execOrder = append(execOrder, req.NodeID)
+			mu.Unlock()
+
+			if req.NodeID == "sec1" {
+				close(sec1Started)
+				select {
+				case <-releaseSec1:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			onChunk(ai.Chunk{Delta: "# 精编 " + req.NodeID + "\n\n规范内容。", EngineUsed: "mock:channel"})
+			onChunk(ai.Chunk{Done: true, EngineUsed: "mock:channel"})
+			return nil
+		},
+	}
+
+	var completedCount int
+	var evMu sync.Mutex
+	q := curriculum.NewQueue(st, func() ai.Engine { return eng }, curriculum.WithOnEvent(func(ev curriculum.Event) {
+		if ev.Kind == curriculum.EventCompleted {
+			evMu.Lock()
+			completedCount++
+			if completedCount == 4 {
+				close(allDone)
+			}
+			evMu.Unlock()
+		}
+	}))
+	defer q.Close()
+
+	if err := q.Enqueue(ctx, c.ID, []string{"sec1", "sec2", "sec3", "sec4"}, true); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	select {
+	case <-sec1Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for sec1 to start")
+	}
+
+	// While sec1 is running, promote sec4 to the front of the queue!
+	if !q.Promote("sec4") {
+		t.Fatal("expected Promote(sec4) to return true")
+	}
+	// Concurrent progress read to exercise race detector.
+	_ = q.Progress(c.ID)
+
+	close(releaseSec1)
+
+	select {
+	case <-allDone:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for all 4 sections to complete")
+	}
+
+	mu.Lock()
+	got := append([]string(nil), execOrder...)
+	mu.Unlock()
+	want := []string{"sec1", "sec4", "sec2", "sec3"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("unexpected execution order: got %v, want %v", got, want)
+	}
+}
+
+func TestQueueRateLimitRetryClearsPartialAndPreservesOldOnFailure(t *testing.T) {
+	sourceMD := "# 第1章\n## 1.1 矩阵乘法\n矩阵乘法满足结合律但不满足交换律。\n"
+	st, c := setupTestCourse(t, sourceMD)
+	ctx := context.Background()
+
+	root := model.Node{ID: "root", CourseID: c.ID, TrunkAncestorID: "root", Kind: model.NodeKindRoot, OrderIndex: 0, Title: c.Title}
+	sec := model.Node{
+		ID: "sec1", CourseID: c.ID, ParentID: "root", TrunkAncestorID: "sec1",
+		Kind: model.NodeKindSection, OrderIndex: 1, Title: "1.1 矩阵乘法",
+		SourceStartLine: 2, SourceEndLine: 3,
+		ContentMD: "旧讲义内容（成功前必须保留）",
+		GenStatus: model.GenStatusDone,
+	}
+	for _, n := range []model.Node{root, sec} {
+		if err := st.CreateNode(ctx, n); err != nil {
+			t.Fatalf("create node: %v", err)
+		}
+	}
+
+	var attempts int
+	var resets int
+	var mu sync.Mutex
+	doneCh := make(chan curriculum.Event, 4)
+
+	eng := &mockEngine{
+		id: "mock:retry",
+		streamFn: func(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error {
+			mu.Lock()
+			attempts++
+			cur := attempts
+			mu.Unlock()
+			if cur == 1 {
+				onChunk(ai.Chunk{Delta: "半截错误片段_不应该残留", EngineUsed: "mock:retry"})
+				return errors.New("HTTP 429 Too Many Requests: rate limit exceeded")
+			}
+			onChunk(ai.Chunk{Delta: "## 1.1 矩阵乘法\n\n", EngineUsed: "mock:retry"})
+			onChunk(ai.Chunk{Delta: "结合律：$(AB)C = A(BC)$。", EngineUsed: "mock:retry"})
+			onChunk(ai.Chunk{Done: true, EngineUsed: "mock:retry"})
+			return nil
+		},
+	}
+
+	q := curriculum.NewQueue(st, func() ai.Engine { return eng },
+		curriculum.WithBackoff(2*time.Millisecond, 2),
+		curriculum.WithOnEvent(func(ev curriculum.Event) {
+			if ev.Kind == curriculum.EventStreamReset {
+				mu.Lock()
+				resets++
+				mu.Unlock()
+			}
+			if ev.Kind == curriculum.EventCompleted || ev.Kind == curriculum.EventFailed {
+				doneCh <- ev
+			}
+		}),
+	)
+	defer q.Close()
+
+	if err := q.RegenerateNode(ctx, c.ID, "sec1"); err != nil {
+		t.Fatalf("regenerate: %v", err)
+	}
+
+	select {
+	case ev := <-doneCh:
+		if ev.Kind != curriculum.EventCompleted {
+			t.Fatalf("expected completed after 429 retry, got %s (%s)", ev.Kind, ev.Error)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for retry completion")
+	}
+
+	mu.Lock()
+	gotResets := resets
+	gotAttempts := attempts
+	mu.Unlock()
+	if gotAttempts != 2 || gotResets < 2 {
+		t.Fatalf("expected 2 attempts and >=2 stream_reset events, got attempts=%d resets=%d", gotAttempts, gotResets)
+	}
+
+	updated, err := st.GetNode(ctx, "sec1")
+	if err != nil {
+		t.Fatalf("get node: %v", err)
+	}
+	if strings.Contains(updated.ContentMD, "半截错误片段") {
+		t.Fatalf("saved lecture must not retain failed partial fragment: %q", updated.ContentMD)
+	}
+	if !strings.Contains(updated.ContentMD, "$(AB)C = A(BC)$") {
+		t.Fatalf("expected final lecture content saved, got %q", updated.ContentMD)
+	}
+
+	// Now simulate permanent failure during regeneration and confirm previous ContentMD is preserved.
+	failEng := &mockEngine{
+		id: "mock:fail",
+		streamFn: func(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error {
+			onChunk(ai.Chunk{Delta: "不应落盘的失败文本", EngineUsed: "mock:fail"})
+			return errors.New("upstream 500 internal error")
+		},
+	}
+	q2 := curriculum.NewQueue(st, func() ai.Engine { return failEng },
+		curriculum.WithOnEvent(func(ev curriculum.Event) {
+			if ev.Kind == curriculum.EventFailed {
+				doneCh <- ev
+			}
+		}),
+	)
+	defer q2.Close()
+
+	if err := q2.RegenerateNode(ctx, c.ID, "sec1"); err != nil {
+		t.Fatalf("regenerate fail case: %v", err)
+	}
+	select {
+	case ev := <-doneCh:
+		if ev.Kind != curriculum.EventFailed {
+			t.Fatalf("expected failed event, got %s", ev.Kind)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for failed event")
+	}
+
+	afterFail, err := st.GetNode(ctx, "sec1")
+	if err != nil {
+		t.Fatalf("get node after fail: %v", err)
+	}
+	if afterFail.GenStatus != model.GenStatusFailed {
+		t.Fatalf("expected gen_status=failed, got %s", afterFail.GenStatus)
+	}
+	if !strings.Contains(afterFail.ContentMD, "$(AB)C = A(BC)$") {
+		t.Fatalf("expected old content_md preserved on failure, got %q", afterFail.ContentMD)
+	}
+}
+
+func TestLeafChapterTargetingAndBinaryDataInterception(t *testing.T) {
+	sourceMD := strings.Join([]string{
+		"# 第一章 含小节的章",
+		"## 1.1 子节 A",
+		"子节 A 的原始教材内容。",
+		"# 第二章 无子节的叶章节",
+		"这一章直接包含正文，没有二级标题，必须作为叶章节入队精编。",
+	}, "\n")
+	st, c := setupTestCourse(t, sourceMD)
+	ctx := context.Background()
+
+	nodes := []model.Node{
+		{ID: "root", CourseID: c.ID, TrunkAncestorID: "root", Kind: model.NodeKindRoot, OrderIndex: 0, Title: c.Title},
+		{ID: "ch1", CourseID: c.ID, ParentID: "root", TrunkAncestorID: "ch1", Kind: model.NodeKindChapter, OrderIndex: 1, Title: "第一章 含小节的章", SourceStartLine: 1, SourceEndLine: 3},
+		{ID: "sec1", CourseID: c.ID, ParentID: "ch1", TrunkAncestorID: "sec1", Kind: model.NodeKindSection, OrderIndex: 2, Title: "1.1 子节 A", SourceStartLine: 2, SourceEndLine: 3},
+		{ID: "ch2_leaf", CourseID: c.ID, ParentID: "root", TrunkAncestorID: "ch2_leaf", Kind: model.NodeKindChapter, OrderIndex: 3, Title: "第二章 无子节的叶章节", SourceStartLine: 4, SourceEndLine: 5},
+		{ID: "fb1", CourseID: c.ID, ParentID: "root", TrunkAncestorID: "fb1", Kind: model.NodeKindSection, OrderIndex: 4, Title: "损坏文件兜底", IsFallbackNode: true},
+	}
+	for _, n := range nodes {
+		if err := st.CreateNode(ctx, n); err != nil {
+			t.Fatalf("create node %s: %v", n.ID, err)
+		}
+	}
+
+	targets := curriculum.LectureTargets(nodes)
+	var targetIDs []string
+	for _, tg := range targets {
+		targetIDs = append(targetIDs, tg.ID)
+	}
+	if !slices.Equal(targetIDs, []string{"sec1", "ch2_leaf"}) {
+		t.Fatalf("expected targets [sec1 ch2_leaf] (skipping non-leaf ch1 and fallback fb1), got %v", targetIDs)
+	}
+
+	// Verify leaf chapter source slicing.
+	slice, err := curriculum.ExtractNodeSourceSlice(sourceMD, nodes[3], 2)
+	if err != nil {
+		t.Fatalf("extract leaf chapter slice: %v", err)
+	}
+	if !strings.Contains(slice.PrimaryText, "没有二级标题") {
+		t.Fatalf("expected leaf chapter body in slice, got %q", slice.PrimaryText)
+	}
+
+	// Verify binary/corrupt legacy data interception.
+	binaryNode := model.Node{
+		ID:         "bin1",
+		CourseID:   c.ID,
+		ParentID:   "root",
+		Kind:       model.NodeKindChapter,
+		OrderIndex: 5,
+		Title:      "旧版乱码章节",
+		ContentMD:  "%PDF-1.7\n1 0 obj\n<< /Length 20 >>\nstream\n\x00\x01\x02binary\nendstream\nendobj",
+	}
+	if _, err := curriculum.ExtractNodeSourceSlice("", binaryNode, 2); !errors.Is(err, curriculum.ErrBinarySourceData) {
+		t.Fatalf("expected ErrBinarySourceData for binary node, got %v", err)
+	}
+
+	// Verify queue intercepts binary source without invoking AI engine.
+	if err := st.CreateNode(ctx, binaryNode); err != nil {
+		t.Fatalf("create binary node: %v", err)
+	}
+	aiCalled := false
+	failCh := make(chan curriculum.Event, 1)
+	eng := &mockEngine{
+		id: "mock:never",
+		streamFn: func(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error {
+			aiCalled = true
+			return nil
+		},
+	}
+	q := curriculum.NewQueue(st, func() ai.Engine { return eng }, curriculum.WithOnEvent(func(ev curriculum.Event) {
+		if ev.NodeID == "bin1" && ev.Kind == curriculum.EventFailed {
+			failCh <- ev
+		}
+	}))
+	defer q.Close()
+
+	// Remove source.md so bin1 falls back to its legacy binary ContentMD.
+	_ = os.Remove(filepath.Join(st.CourseMaterialsDir(c.DirName), "source.md"))
+	if err := q.Enqueue(ctx, c.ID, []string{"bin1"}, true); err != nil {
+		t.Fatalf("enqueue bin1: %v", err)
+	}
+	select {
+	case ev := <-failCh:
+		if !strings.Contains(ev.Error, "二进制或乱码") {
+			t.Fatalf("expected binary interception message, got %q", ev.Error)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for binary interception failure")
+	}
+	if aiCalled {
+		t.Fatal("AI engine must not be invoked for intercepted binary source data")
+	}
+}
+
+func TestTwoStageOutlinePlannerAndStartupRecovery(t *testing.T) {
+	sourceMD := strings.Join([]string{
+		"# 第一章 词法分析",
+		"词法分析器负责将字符流转换为记号流。",
+		"## 1.1 正规式与有限自动机",
+		"NFA 与 DFA 的等价性及子集构造法。",
+		"# 第二章 语法分析",
+		"自顶向下 LL(1) 与自底向上 LR(1) 分析方法。",
+	}, "\n")
+	st, c := setupTestCourse(t, sourceMD)
+	ctx := context.Background()
+
+	eng := &mockEngine{
+		id: "mock:planner",
+		structFn: func(ctx context.Context, req ai.StructuredRequest) (string, error) {
+			return "```json\n" + `{
+				"course_title": "编译原理精讲",
+				"summary": "系统学习词法分析与语法分析核心理论。",
+				"objectives": ["掌握 NFA 到 DFA 的转换", "理解 LL(1) 与 LR(1) 语法分析"],
+				"chapters": [
+					{
+						"title": "第一章 词法分析",
+						"summary": "词法规则与自动机基础",
+						"objectives": ["理解记号流生成"],
+						"start_line": 1,
+						"end_line": 4,
+						"sections": [
+							{
+								"title": "1.1 正规式与有限自动机",
+								"summary": "子集构造法与最小化",
+								"objectives": ["会手算子集构造"],
+								"start_line": 3,
+								"end_line": 4
+							}
+						]
+					},
+					{
+						"title": "第二章 语法分析",
+						"summary": "无子节的叶章节",
+						"objectives": ["掌握语法树构建"],
+						"start_line": 5,
+						"end_line": 6,
+						"sections": []
+					}
+				]
+			}` + "\n```", nil
+		},
+	}
+
+	planner := curriculum.NewPlanner(st, func() ai.Engine { return eng })
+	res, err := planner.PlanCourseOutline(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("PlanCourseOutline: %v", err)
+	}
+	if !res.UsedAI {
+		t.Fatal("expected UsedAI=true")
+	}
+	// root + ch1 + sec1 + ch2(leaf) = 4 nodes; targets = [sec1, ch2] = 2 targets
+	if len(res.Nodes) != 4 {
+		t.Fatalf("expected 4 planned nodes, got %d", len(res.Nodes))
+	}
+	if len(res.TargetNodeIDs) != 2 {
+		t.Fatalf("expected 2 target nodes (1 section + 1 leaf chapter), got %d", len(res.TargetNodeIDs))
+	}
+
+	// Simulate an interrupted 'generating' node and verify startup crash recovery.
+	targetID := res.TargetNodeIDs[0]
+	if err := st.UpdateNodeGenStatus(ctx, targetID, model.GenStatusGenerating, ""); err != nil {
+		t.Fatalf("set generating: %v", err)
+	}
+	q := curriculum.NewQueue(st, nil)
+	defer q.Close()
+	recovered, err := q.RecoverOnStartup(ctx)
+	if err != nil {
+		t.Fatalf("RecoverOnStartup: %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("expected 1 recovered node, got %d", recovered)
+	}
+	n, err := st.GetNode(ctx, targetID)
+	if err != nil {
+		t.Fatalf("get recovered node: %v", err)
+	}
+	if n.GenStatus != model.GenStatusQueued {
+		t.Fatalf("expected recovered gen_status=queued, got %s", n.GenStatus)
+	}
+	if _, err := os.Stat(filepath.Join(st.CourseMaterialsDir(c.DirName), "outline.json")); err != nil {
+		t.Fatalf("expected materials/outline.json written: %v", err)
+	}
+}

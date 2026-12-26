@@ -1,0 +1,12 @@
+{
+  "name": "ForkLearn",
+  "slug": "forklearn",
+  "identifier": "com.forklearn.app",
+  "version": "0.1.0",
+  "copyright": "© 2026 ForkLearn",
+  "out": "build",
+  "icon": "resources/icon.png",
+  "linux": {
+    "webview": false
+  }
+}

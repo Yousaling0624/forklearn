@@ -1,35 +1,32 @@
-# Binaries & build outputs
-forklearn
-forklearn.exe
-/bin/
+# 构建产物
+/build/
 /dist/
 *.exe
+*.exe~
 *.dll
 *.so
 *.dylib
-
-# Test & coverage
 *.test
 *.out
-coverage.html
 
-# Local course workspaces & SQLite databases
-workspaces/*
-!workspaces/.gitkeep
+# 本地数据与缓存
 *.db
 *.db-shm
 *.db-wal
 *.sqlite
 *.sqlite3
-
-# Environment & secrets
+/workspaces/
 .env
 .env.local
 
-# OS & editor files
+# 临时分析与调试脚本（仅本地使用）
+/tmp_analysis/
+/internal/mathrender/zz_*.go
+
+# 编辑器与系统文件
 .DS_Store
 Thumbs.db
-.vscode/
 .idea/
+.vscode/
 *.swp
 *.swo

@@ -2,114 +2,59 @@ package main
 
 import (
 	"context"
-	"errors"
-	"flag"
-	"fmt"
 	"log"
-	"net"
-	"net/http"
-	"os"
-	"os/signal"
-	"path/filepath"
-	"sync"
-	"syscall"
-	"time"
+
+	"forklearn/internal/config"
+	"forklearn/internal/store"
+	"forklearn/internal/uiapp"
 
 	"github.com/egoist/mygo"
-
-	"forklearn/internal/server"
-	"forklearn/internal/store"
+	"github.com/egoist/mygo/ui"
 )
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:0", "local HTTP listen address (default random free port)")
-	dataDir := flag.String("data", "workspaces", "local workspaces directory")
-	headless := flag.Bool("headless", false, "run local HTTP server only without opening the MyGo WebView window")
-	flag.Parse()
+	mygo.App.SetName("ForkLearn")
+	mygo.App.SetVersion("0.1.0")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	dbPath := filepath.Join(*dataDir, "forklearn.db")
-	st, err := store.Open(ctx, dbPath)
+	cfgMgr, err := config.NewDefaultManager()
 	if err != nil {
-		log.Fatalf("initialize sqlite store: %v", err)
+		log.Fatalf("init config manager: %v", err)
 	}
-	defer st.Close()
 
-	srv, err := server.New(st, *dataDir)
+	ctx := context.Background()
+	st, err := store.Open(ctx, cfgMgr.DataDir())
 	if err != nil {
-		log.Fatalf("initialize http server: %v", err)
+		log.Fatalf("open store: %v", err)
 	}
-	defer srv.Close()
 
-	ln, err := net.Listen("tcp", *addr)
+	if _, err := st.EnsureBuiltinSeed(ctx); err != nil {
+		_ = st.Close()
+		log.Fatalf("ensure builtin seed: %v", err)
+	}
+
+	app, err := uiapp.New(cfgMgr, st)
 	if err != nil {
-		log.Fatalf("listen %s: %v", *addr, err)
+		_ = st.Close()
+		log.Fatalf("init uiapp: %v", err)
 	}
-
-	httpServer := &http.Server{
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	url := fmt.Sprintf("http://%s", ln.Addr().String())
-	log.Printf("ForkLearn local server listening at %s", url)
-
-	var shutdownOnce sync.Once
-	shutdownHTTP := func() {
-		shutdownOnce.Do(func() {
-			cancel()
-			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer shutdownCancel()
-			if err := httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("http server shutdown error: %v", err)
+	defer func() {
+		if activeStore := app.Store(); activeStore != nil {
+			if closeErr := activeStore.Close(); closeErr != nil {
+				log.Printf("close store: %v", closeErr)
 			}
-		})
-	}
-	defer shutdownHTTP()
-
-	if *headless || !mygo.WebViewAvailable() {
-		if !*headless {
-			log.Printf("system WebView runtime unavailable, falling back to headless mode at %s", url)
-		}
-		sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
-
-		go func() {
-			<-sigCtx.Done()
-			shutdownHTTP()
-		}()
-
-		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("http server error: %v", err)
-		}
-		return
-	}
-
-	go func() {
-		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("http server error: %v", err)
-			mygo.App.Quit()
 		}
 	}()
 
-	mygo.App.SetName("ForkLearn")
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
-			Title:           "ForkLearn",
-			URL:             url,
-			Width:           1280,
-			Height:          840,
-			MinWidth:        960,
-			MinHeight:       640,
-			StateKey:        "main",
-			BackgroundColor: "light-dark(#faf8f4, #181715)",
+			Title:   "ForkLearn",
+			Width:   1280,
+			Height:  820,
+			Content: ui.View(app.View),
 		})
 	})
-	mygo.App.OnQuit(shutdownHTTP)
 
 	if err := mygo.App.Run(); err != nil {
-		log.Fatalf("mygo app error: %v", err)
+		log.Fatal(err)
 	}
 }

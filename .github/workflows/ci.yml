@@ -1,0 +1,309 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+# 最小权限：仅发布 Release 的 job 额外声明 contents: write。
+permissions:
+  contents: read
+
+# 同一分支 / PR 有新推送时，取消仍在运行的旧构建。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 格式检查、vet 与测试
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting (gofmt)
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件未通过 gofmt，请运行 gofmt -w："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: mygo native UI vet
+        run: go tool mygo vet .
+
+      - name: Test
+        run: go test ./... -count=1
+        env:
+          CGO_ENABLED: "0"
+
+  build:
+    name: 构建安装包
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      commit_subject: ${{ steps.meta.outputs.commit_subject }}
+      commit_author: ${{ steps.meta.outputs.commit_author }}
+      build_time_utc: ${{ steps.meta.outputs.build_time_utc }}
+      build_time_cst: ${{ steps.meta.outputs.build_time_cst }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version and commit metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $cfg = Get-Content mygo.json -Raw -Encoding utf8 | ConvertFrom-Json
+          $version = [string]$cfg.version
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $version = "${{ github.ref_name }}".TrimStart('v')
+            # 标签版本写入构建元数据（仅 CI 工作区，不回写仓库）。
+            $cfg.version = $version
+            $cfg | ConvertTo-Json -Depth 10 | Set-Content mygo.json -Encoding utf8
+            $main = Get-Content main.go -Raw -Encoding utf8
+            $main = $main -replace 'mygo\.App\.SetVersion\("[^"]*"\)', "mygo.App.SetVersion(`"$version`")"
+            Set-Content main.go -Value $main -Encoding utf8 -NoNewline
+          }
+          $subject = (git log -1 --pretty=format:%s | Out-String).Trim()
+          $author = (git log -1 --pretty=format:%an | Out-String).Trim()
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "short_sha=$("${{ github.sha }}".Substring(0, 7))"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "commit_subject=$subject"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "commit_author=$author"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "build_time_utc=$((Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'"))"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "build_time_cst=$((Get-Date).ToUniversalTime().AddHours(8).ToString("yyyy-MM-dd HH:mm:ss 'UTC+8'"))"
+
+      - name: Build packages (Windows installer + Linux packages)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go tool mygo build -o dist -platform windows/amd64,linux/amd64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = "${{ steps.meta.outputs.version }}"
+          $win = "dist/windows-amd64"
+          $linux = "dist/linux-amd64"
+
+          $required = @(
+            "$win/ForkLearn.exe",
+            "$win/forklearn-setup-$v-amd64.exe",
+            "$linux/forklearn-$v-linux-amd64.tar.gz",
+            "$linux/forklearn_${v}_amd64.deb",
+            "$linux/forklearn-$v-1.x86_64.rpm"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path -LiteralPath $f)) {
+              Write-Error "缺少构建产物：$f"
+              exit 1
+            }
+          }
+
+          # 便携版只打包运行所需文件（不含 NSIS 安装程序）。
+          $stage = "dist/portable-stage"
+          Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item -LiteralPath "$win/ForkLearn.exe" -Destination $stage
+          Copy-Item -LiteralPath "$win/icon.png" -Destination $stage
+          Copy-Item -LiteralPath "$win/seed" -Destination $stage -Recurse
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/ForkLearn-$v-windows-amd64-portable.zip" -Force
+          Remove-Item -LiteralPath $stage -Recurse -Force
+
+          # 把安装包汇总到 dist 根目录，便于统一校验与发布。
+          Copy-Item -LiteralPath $required[1..4] -Destination dist/
+
+          $assets = Get-ChildItem -LiteralPath dist -File | Sort-Object Name
+          $lines = foreach ($a in $assets) {
+            $hash = (Get-FileHash -LiteralPath $a.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($a.Name)"
+          }
+          Set-Content -Path "dist/SHA256SUMS.txt" -Value $lines -Encoding ascii
+          Get-ChildItem -LiteralPath dist -File | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: forklearn-packages-${{ steps.meta.outputs.version }}-${{ github.run_number }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: 发布 Release
+    needs: build
+    # main 推送 / 手动触发更新 latest 预发布；v* 标签生成正式版本。
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # 仅此 job 需要写权限（创建 / 更新 Release 及其 asset）。
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: forklearn-packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Prepare release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          SHORT_SHA: ${{ needs.build.outputs.short_sha }}
+          COMMIT_SUBJECT: ${{ needs.build.outputs.commit_subject }}
+          COMMIT_AUTHOR: ${{ needs.build.outputs.commit_author }}
+          BUILD_TIME_CST: ${{ needs.build.outputs.build_time_cst }}
+          BUILD_TIME_UTC: ${{ needs.build.outputs.build_time_utc }}
+          RUN_NUMBER: ${{ github.run_number }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ ! -f dist/SHA256SUMS.txt ]; then
+            echo "缺少 SHA256SUMS.txt" >&2
+            find dist -type f >&2
+            exit 1
+          fi
+          # 构建在 Windows 上完成，校验和文件为 CRLF；统一为 LF 再发布。
+          tr -d '\r' < dist/SHA256SUMS.txt > dist/SHA256SUMS.txt.tmp
+          mv dist/SHA256SUMS.txt.tmp dist/SHA256SUMS.txt
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TITLE="ForkLearn $REF_NAME"
+            CHANNEL_LINE="正式版本（tag \`$REF_NAME\`）。"
+          else
+            TITLE="ForkLearn latest（main 自动构建）"
+            CHANNEL_LINE="滚动预发布：main 每次推送自动更新，旧安装包会被替换。"
+          fi
+          REPO_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          RUN_URL="$REPO_URL/actions/runs/$GITHUB_RUN_ID"
+          COMMIT_URL="$REPO_URL/commit/$GITHUB_SHA"
+          {
+            printf '## %s\n\n' "$TITLE"
+            printf '%s\n\n' "$CHANNEL_LINE"
+            printf '| 项目 | 值 |\n|---|---|\n'
+            printf '| 版本 | %s |\n' "$VERSION"
+            printf '| Commit | [`%s`](%s) %s |\n' "$SHORT_SHA" "$COMMIT_URL" "$COMMIT_SUBJECT"
+            printf '| 作者 | %s |\n' "$COMMIT_AUTHOR"
+            printf '| 构建时间 | %s / %s |\n' "$BUILD_TIME_CST" "$BUILD_TIME_UTC"
+            printf '| Workflow | [run #%s](%s) |\n\n' "$RUN_NUMBER" "$RUN_URL"
+            printf '### 安装包\n\n'
+            printf '| 文件 | 大小 | SHA-256 |\n|---|---|---|\n'
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              SHA="${line%% *}"
+              NAME="${line#*  }"
+              SIZE=$(numfmt --to=iec --format='%.1f' --suffix=B "$(stat -c '%s' "dist/$NAME")")
+              printf '| `%s` | %s | `%s` |\n' "$NAME" "$SIZE" "$SHA"
+            done < dist/SHA256SUMS.txt
+            printf '\n### 安装说明\n\n'
+            printf -- '- **Windows**：下载 `forklearn-setup-%s-amd64.exe`，双击安装（安装到当前用户，无需管理员权限）；或下载便携版 zip 解压后运行 `ForkLearn.exe`。\n' "$VERSION"
+            printf -- '- **Linux**：下载 `.tar.gz` 后解压执行 `./install.sh`，或安装 `.deb` / `.rpm` 包。\n'
+            printf -- '- Windows 安装包未签名，首次运行如遇 SmartScreen 提示请点「更多信息 → 仍要运行」。\n'
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Publish latest pre-release (main)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          FILES=(dist/*.exe dist/*.zip dist/*.tar.gz dist/*.deb dist/*.rpm dist/SHA256SUMS.txt)
+          if gh release view latest > /dev/null 2>&1; then
+            gh release edit latest --prerelease --title "ForkLearn latest" --notes-file release-notes.md
+          else
+            gh release create latest --prerelease --title "ForkLearn latest" --notes-file release-notes.md --target "$GITHUB_SHA"
+          fi
+          gh release upload latest "${FILES[@]}" --clobber
+
+          # 只保留本次构建的安装包，避免 latest Release 堆满历史文件。
+          find dist -maxdepth 1 -type f -printf '%f\n' | sort > "$RUNNER_TEMP/current-assets.txt"
+          gh release view latest --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+            if ! grep -qxF "$asset" "$RUNNER_TEMP/current-assets.txt"; then
+              gh release delete-asset latest "$asset" --yes
+            fi
+          done
+
+      - name: Publish tag release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAG_NAME="$GITHUB_REF_NAME"
+          FILES=(dist/*.exe dist/*.zip dist/*.tar.gz dist/*.deb dist/*.rpm dist/SHA256SUMS.txt)
+          if gh release view "$TAG_NAME" > /dev/null 2>&1; then
+            gh release edit "$TAG_NAME" --title "ForkLearn $TAG_NAME" --notes-file release-notes.md
+          else
+            gh release create "$TAG_NAME" --verify-tag --title "ForkLearn $TAG_NAME" --notes-file release-notes.md
+          fi
+          gh release upload "$TAG_NAME" "${FILES[@]}" --clobber
+
+          find dist -maxdepth 1 -type f -printf '%f\n' | sort > "$RUNNER_TEMP/current-assets.txt"
+          gh release view "$TAG_NAME" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+            if ! grep -qxF "$asset" "$RUNNER_TEMP/current-assets.txt"; then
+              gh release delete-asset "$TAG_NAME" "$asset" --yes
+            fi
+          done
+
+      - name: Write release summary
+        run: |
+          set -euo pipefail
+          REPO_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            RELEASE_TAG="$GITHUB_REF_NAME"
+          else
+            RELEASE_TAG="latest"
+          fi
+          RELEASE_URL="$REPO_URL/releases/tag/$RELEASE_TAG"
+          DOWNLOAD_BASE="$REPO_URL/releases/download/$RELEASE_TAG"
+          {
+            echo "## 🚀 Release 已发布"
+            echo ""
+            echo "- Release 页面：[$RELEASE_TAG]($RELEASE_URL)"
+            echo "- 安装包直链："
+            for FILE in $(find dist -maxdepth 1 -type f -printf '%f\n' | sort); do
+              echo "  - [$FILE]($DOWNLOAD_BASE/$FILE)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
