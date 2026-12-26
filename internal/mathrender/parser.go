@@ -30,6 +30,8 @@ const (
 	nodeDelim
 	nodeAccent
 	nodeMatrix
+	nodeBrace
+	nodeUnderOver
 )
 
 type mathNode struct {
@@ -440,6 +442,39 @@ func (p *parserState) parseCommand() (*mathNode, error) {
 		mapBlackboard(arg, cmd == "mathbb")
 		return arg, nil
 
+	case "overset", "stackrel":
+		top, err := p.parseRequiredArg()
+		if err != nil {
+			return nil, err
+		}
+		base, err := p.parseRequiredArg()
+		if err != nil {
+			return nil, err
+		}
+		return &mathNode{kind: nodeUnderOver, text: "over", sub: top, num: base}, nil
+
+	case "underset":
+		bottom, err := p.parseRequiredArg()
+		if err != nil {
+			return nil, err
+		}
+		base, err := p.parseRequiredArg()
+		if err != nil {
+			return nil, err
+		}
+		return &mathNode{kind: nodeUnderOver, text: "under", sub: bottom, num: base}, nil
+
+	case "underbrace", "overbrace":
+		body, err := p.parseRequiredArg()
+		if err != nil {
+			return nil, err
+		}
+		kind := "under"
+		if cmd == "overbrace" {
+			kind = "over"
+		}
+		return &mathNode{kind: nodeBrace, text: kind, num: body}, nil
+
 	case "displaystyle", "textstyle", "scriptstyle", "limits", "nolimits", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr":
 		return &mathNode{kind: nodeSpace, spaceEM: 0}, nil
 
@@ -588,7 +623,12 @@ func (p *parserState) parseEnvironment(env string) (*mathNode, error) {
 			return nil, fmt.Errorf("%w: mismatched \\end{%s} for \\begin{%s}", ErrUnsupported, endEnv, env)
 		}
 		if len(curRow) > 0 {
-			rows = append(rows, curRow)
+			// A row separator before \end leaves an empty trailing cell; skip it
+			// so aligned blocks do not get an extra blank row.
+			trailingEmpty := len(rows) > 0 && len(curRow) == 1 && isEmptyCell(curRow[0])
+			if !trailingEmpty {
+				rows = append(rows, curRow)
+			}
 		}
 		break
 	}
@@ -615,8 +655,18 @@ func markBold(n *mathNode) {
 	}
 }
 
+func isEmptyCell(n *mathNode) bool {
+	if n == nil {
+		return true
+	}
+	return n.kind == nodeRow && len(n.children) == 0
+}
+
 var blackboardMap = map[string]string{
-	"R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "E": "𝔼", "P": "ℙ", "I": "𝕀",
+	"A": "𝔸", "B": "𝔹", "C": "ℂ", "D": "𝔻", "E": "𝔼", "F": "𝔽", "G": "𝔾", "H": "ℍ",
+	"I": "𝕀", "J": "𝕁", "K": "𝕂", "L": "𝕃", "M": "𝕄", "N": "ℕ", "O": "𝕆", "P": "ℙ",
+	"Q": "ℚ", "R": "ℝ", "S": "𝕊", "T": "𝕋", "U": "𝕌", "V": "𝕍", "W": "𝕎", "X": "𝕏",
+	"Y": "𝕐", "Z": "ℤ",
 }
 
 func mapBlackboard(n *mathNode, isBB bool) {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/curriculum"
 	"forklearn/internal/model"
 	"forklearn/internal/uiapp"
 
@@ -168,6 +169,46 @@ func TestStreamingReaderRetryResetAndFinalSave(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked signal reads: %v", u)
+	}
+}
+
+func TestCompletedLectureBannerHiddenUntilLiveCompletion(t *testing.T) {
+	app, _, _ := newTestApp(t, &stubDialogs{}, uiapp.Options{})
+	defer app.Close()
+	tt := ui.NewTester(app.View, 1280, 820)
+	defer tt.Close()
+
+	// Historical completion loaded at startup (no live completion banner flag) must not pin the banner.
+	done := curriculum.ProgressSnapshot{
+		CourseID:   app.ActiveCourseID.Peek(),
+		Total:      2,
+		Completed:  2,
+		Percent:    1.0,
+		StatusText: "精讲已完成 2/2",
+	}
+	app.LectureProgress.Set(done)
+	tt.Frame()
+	if tt.HasText("精讲已完成 2/2") {
+		t.Fatalf("completed progress banner should stay hidden when loaded from history, got texts=%q", tt.Texts())
+	}
+
+	// A live completion run flips the banner on.
+	app.LectureBannerDone.Set(true)
+	tt.Frame()
+	if !tt.HasText("精讲已完成 2/2") {
+		t.Fatalf("expected completed progress banner after live completion, got texts=%q", tt.Texts())
+	}
+
+	// Dismissing the banner hides it and clears the flag.
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("click 关闭 on completed banner: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("精讲已完成 2/2") {
+		t.Fatalf("expected banner hidden after dismiss, got texts=%q", tt.Texts())
+	}
+	if app.LectureBannerDone.Peek() {
+		t.Fatal("expected LectureBannerDone to be cleared after dismiss")
 	}
 }
 

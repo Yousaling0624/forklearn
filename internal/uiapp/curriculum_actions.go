@@ -284,6 +284,7 @@ func (a *App) RefreshLectureProgressAsync(courseID string) {
 		a.Post(func() {
 			if a.ActiveCourseID.Peek() == courseID {
 				a.LectureProgress.Set(prog)
+				a.LectureBannerDone.Set(false)
 			}
 		})
 	}()
@@ -294,6 +295,8 @@ func (a *App) handleCurriculumEvent(ev curriculum.Event) {
 		activeCourseID := a.ActiveCourseID.Peek()
 		if ev.CourseID == "" || ev.CourseID == activeCourseID {
 			a.LectureProgress.Set(ev.Progress)
+			p := ev.Progress
+			a.LectureBannerDone.Set(!p.Running && !p.Paused && p.Queued == 0 && p.Total > 0 && (p.Completed > 0 || p.Failed > 0))
 		}
 
 		switch ev.Kind {
@@ -413,7 +416,9 @@ func (a *App) reloadActiveCourseNodesAsync(courseID string) {
 func (a *App) renderLectureProgressBar() {
 	ui.Show(func() bool {
 		p := a.LectureProgress.Get()
-		return p.Running || p.Paused || p.Queued > 0 || (p.Total > 0 && (p.Completed > 0 || p.Failed > 0))
+		running := p.Running || p.Paused || p.Queued > 0
+		done := a.LectureBannerDone.Get() && p.Total > 0 && (p.Completed > 0 || p.Failed > 0)
+		return running || done
 	}, func() {
 		ui.Column().Style(lectureBannerStyle).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
@@ -444,6 +449,15 @@ func (a *App) renderLectureProgressBar() {
 						OnClick(func() {
 							a.CancelCurrentLecture()
 						})
+				})
+
+				ui.Show(func() bool {
+					p := a.LectureProgress.Get()
+					return !p.Running && !p.Paused && p.Queued == 0
+				}, func() {
+					ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+						a.LectureBannerDone.Set(false)
+					})
 				})
 			})
 

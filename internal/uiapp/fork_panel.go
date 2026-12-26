@@ -684,126 +684,133 @@ func (a *App) renderLearnStatusSelector(nodeIDFn func() string, statusFn func() 
 
 // renderForkWorkspace renders the dedicated Fork Q&A branching workspace inside the Study split view.
 func (a *App) renderForkWorkspace() {
-	ui.Column().Style(readerPaneStyle).Children(func() {
+	padX := float32(32)
+	if a.LayoutNarrow.Peek() {
+		padX = 20
+	}
+	ui.Column().Style(readerPaneStyle, s.PaddingX(padX)).Children(func() {
 		ui.Column().Style(readerColumnStyle).Children(func() {
-			// Header: Kind + Origin Jump + Trunk Ancestor Jump + Nested Fork + Delete.
-			ui.Column().Style(readerHeaderStyle).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(func() string {
-						n := a.ActiveNode.Get()
-						return fmt.Sprintf("追问分支 · %s", learnStatusLabel(n.LearnStatus))
-					}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary), s.Grow(1))
-
-					a.renderLearnStatusSelector(
-						func() string { return a.ActiveNodeID.Peek() },
-						func() model.LearnStatus { return a.ActiveNode.Get().LearnStatus },
-					)
-				})
-
-				ui.Text(func() string {
-					return cleanDisplayTitle(a.ActiveNode.Get().Title)
-				}).Style(s.FontSize(22), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
-
-				// Action bar: Nested Fork, O(1) Back to Trunk, Delete Fork Subtree.
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					primaryButton("新建子分支").OnClick(func() {
-						a.OpenNewForkModal(a.ActiveNodeID.Peek(), "node", a.ActiveNodeID.Peek(), "")
-					})
-					ui.Button("回溯主干").Style(btnSecondaryStyle).OnClick(func() {
-						a.JumpToTrunkAncestor(a.ActiveNodeID.Peek())
-					})
-					ui.Box().Style(s.Grow(1))
-					ui.Button("删除分支").Style(dangerCompactBtnStyle).OnClick(func() {
-						a.DeleteActiveForkSubtree()
-					})
-				})
-
-				// Clickable Origin Context Card (jumps back to parent/source node).
-				ui.Column().Style(forkOriginCardStyle).OnClick(func() {
-					a.JumpToForkOrigin(a.ActiveNodeID.Peek())
-				}).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Text(func() string {
-							n := a.ActiveNode.Get()
-							nodes := a.Nodes.Get()
-							parentTitle := "未知来源"
-							for _, cand := range nodes {
-								if cand.ID == n.ParentID {
-									parentTitle = cand.Title
-									break
-								}
-							}
-							return fmt.Sprintf("来源节点：%s（点击跳转）", cleanDisplayTitle(parentTitle))
-						}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary), s.Grow(1))
-
-						ui.Text(func() string {
-							n := a.ActiveNode.Get()
-							return originTypeLabel(n.OriginType)
-						}).Style(s.FontSize(10), s.TextColor(macTextTertiary), s.NoShrink(true))
-					})
-
-					ui.Show(func() bool {
-						return strings.TrimSpace(a.ActiveNode.Get().QuoteText) != ""
-					}, func() {
-						ui.Column().Style(forkQuoteBoxStyle).Children(func() {
-							ui.Text(func() string {
-								return a.ActiveNode.Get().QuoteText
-							}).Style(s.FontSize(12), s.TextColor(macTextSecondary), s.LineHeight(1.45))
-						})
-					})
-				})
-			})
-
 			a.renderSelectionFloatingBar()
 
-			// Scrollable multi-turn conversation list + live streaming assistant bubble.
+			// Scrollable header + conversation list + live streaming assistant bubble.
 			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.PaddingBottom(16)).Children(func() {
-					ui.Show(func() bool {
-						return len(a.ForkMessages.Get()) == 0 && !a.ForkStreaming.Get()
-					}, func() {
-						ui.Column().Style(s.Width(s.Fill), s.PaddingY(24), s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.Text("尚无分支对话").Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
-							ui.Text("在下方输入你的追问，导师会自动携带主干祖先与引用上下文作答。").Style(s.FontSize(12), s.TextColor(macTextSecondary))
+				ui.Column().Style(readerScrollColumnStyle).Children(func() {
+					// Header: Kind + Origin Jump + Trunk Ancestor Jump + Nested Fork + Delete.
+					ui.Column().Style(readerHeaderStyle).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Text(func() string {
+								n := a.ActiveNode.Get()
+								return fmt.Sprintf("追问分支 · %s", learnStatusLabel(n.LearnStatus))
+							}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary), s.Grow(1))
+
+							a.renderLearnStatusSelector(
+								func() string { return a.ActiveNodeID.Peek() },
+								func() model.LearnStatus { return a.ActiveNode.Get().LearnStatus },
+							)
 						})
-					})
 
-					ui.For(a.ForkMessages, func(m model.Message) string { return m.ID }, func(m model.Message) {
-						msg := m
-						if msg.Role == "user" {
-							ui.Column().Style(forkMsgUserStyle).Children(func() {
-								ui.Text("你").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
-								ui.Text(msg.ContentMD).Style(s.FontSize(15), s.TextColor(macTextPrimary), s.LineHeight(1.8))
+						ui.Text(func() string {
+							return cleanDisplayTitle(a.ActiveNode.Get().Title)
+						}).Style(s.FontSize(22), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
+
+						// Action bar: Nested Fork, O(1) Back to Trunk, Delete Fork Subtree.
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+							primaryButton("新建子分支").OnClick(func() {
+								a.OpenNewForkModal(a.ActiveNodeID.Peek(), "node", a.ActiveNodeID.Peek(), "")
 							})
-						} else {
-							ui.Column().Style(forkMsgAssistantStyle).Children(func() {
-								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-									label := "AI 导师"
-									if msg.EngineUsed != "" {
-										label = "AI 导师 · " + msg.EngineUsed
+							ui.Button("回溯主干").Style(btnSecondaryStyle).OnClick(func() {
+								a.JumpToTrunkAncestor(a.ActiveNodeID.Peek())
+							})
+							ui.Box().Style(s.Grow(1))
+							ui.Button("删除分支").Style(dangerCompactBtnStyle).OnClick(func() {
+								a.DeleteActiveForkSubtree()
+							})
+						})
+
+						// Clickable Origin Context Card (jumps back to parent/source node).
+						ui.Column().Style(forkOriginCardStyle).OnClick(func() {
+							a.JumpToForkOrigin(a.ActiveNodeID.Peek())
+						}).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Text(func() string {
+									n := a.ActiveNode.Get()
+									nodes := a.Nodes.Get()
+									parentTitle := "未知来源"
+									for _, cand := range nodes {
+										if cand.ID == n.ParentID {
+											parentTitle = cand.Title
+											break
+										}
 									}
-									ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary), s.Grow(1))
-									ui.Button("从此追问").Style(btnTextStyle).OnClick(func() {
-										a.OpenNewForkModal(a.ActiveNodeID.Peek(), "message_quote", msg.ID, truncateRunes(msg.ContentMD, 120))
-									})
-								})
-								msgText := msg.ContentMD
-								msgID := msg.ID
-								a.renderSelectableMarkdown("message", func() string { return msgID }, func() string { return msgText }, func() bool { return true })
-							})
-						}
-					})
+									return fmt.Sprintf("来源节点：%s（点击跳转）", cleanDisplayTitle(parentTitle))
+								}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary), s.Grow(1))
 
-					ui.Show(func() bool { return a.ForkStreaming.Get() }, func() {
-						ui.Column().Style(forkMsgAssistantStyle).Children(func() {
-							ui.Text("AI 导师 · 正在回答…").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
-							streamContent := func() string {
-								if txt := a.ForkStreamPreview.Get(); txt != "" {
-									return txt
+								ui.Text(func() string {
+									n := a.ActiveNode.Get()
+									return originTypeLabel(n.OriginType)
+								}).Style(s.FontSize(10), s.TextColor(macTextTertiary), s.NoShrink(true))
+							})
+
+							ui.Show(func() bool {
+								return strings.TrimSpace(a.ActiveNode.Get().QuoteText) != ""
+							}, func() {
+								ui.Column().Style(forkQuoteBoxStyle).Children(func() {
+									ui.Text(func() string {
+										return a.ActiveNode.Get().QuoteText
+									}).Style(s.FontSize(12), s.TextColor(macTextSecondary), s.LineHeight(1.45))
+								})
+							})
+						})
+
+						// Multi-turn conversation list + live streaming assistant bubble.
+						ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+							ui.Show(func() bool {
+								return len(a.ForkMessages.Get()) == 0 && !a.ForkStreaming.Get()
+							}, func() {
+								ui.Column().Style(s.Width(s.Fill), s.PaddingY(24), s.Align(s.Center), s.Gap(6)).Children(func() {
+									ui.Text("尚无分支对话").Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
+									ui.Text("在下方输入你的追问，导师会自动携带主干祖先与引用上下文作答。").Style(s.FontSize(12), s.TextColor(macTextSecondary))
+								})
+							})
+
+							ui.For(a.ForkMessages, func(m model.Message) string { return m.ID }, func(m model.Message) {
+								msg := m
+								if msg.Role == "user" {
+									ui.Column().Style(forkMsgUserStyle).Children(func() {
+										ui.Text("你").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
+										ui.Text(msg.ContentMD).Style(s.FontSize(15), s.TextColor(macTextPrimary), s.LineHeight(1.8))
+									})
+								} else {
+									ui.Column().Style(forkMsgAssistantStyle).Children(func() {
+										ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+											label := "AI 导师"
+											if msg.EngineUsed != "" {
+												label = "AI 导师 · " + msg.EngineUsed
+											}
+											ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary), s.Grow(1))
+											ui.Button("从此追问").Style(btnTextStyle).OnClick(func() {
+												a.OpenNewForkModal(a.ActiveNodeID.Peek(), "message_quote", msg.ID, truncateRunes(msg.ContentMD, 120))
+											})
+										})
+										msgText := msg.ContentMD
+										msgID := msg.ID
+										a.renderSelectableMarkdown("message", func() string { return msgID }, func() string { return msgText }, func() bool { return true })
+									})
 								}
-								return "_正在连接 AI 导师…_"
-							}
-							markdown.Stream(streamContent, a.ForkStreamDone.Get, &a.mdOpts)
+							})
+
+							ui.Show(func() bool { return a.ForkStreaming.Get() }, func() {
+								ui.Column().Style(forkMsgAssistantStyle).Children(func() {
+									ui.Text("AI 导师 · 正在回答…").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
+									streamContent := func() string {
+										if txt := a.ForkStreamPreview.Get(); txt != "" {
+											return txt
+										}
+										return "_正在连接 AI 导师…_"
+									}
+									markdown.Stream(streamContent, a.ForkStreamDone.Get, &a.mdOpts)
+								})
+							})
 						})
 					})
 				})

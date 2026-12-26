@@ -252,11 +252,15 @@ type App struct {
 	ProviderFormError   *ui.Signal[string]
 
 	// M4: AI two-stage outline planner & priority-preemptible streaming lecture queue.
-	LectureProgress  *ui.Signal[curriculum.ProgressSnapshot]
-	OutlinePlanning  *ui.Signal[bool]
-	StreamingNodeID  *ui.Signal[string]
-	StreamingPreview *ui.Signal[string]
-	StreamingDone    *ui.Signal[bool]
+	LectureProgress *ui.Signal[curriculum.ProgressSnapshot]
+	// LectureBannerDone tracks whether the completed "精讲已完成 x/y" banner should
+	// stay visible. Historical completions loaded at startup or on course refresh
+	// leave it false so the banner doesn't permanently shrink the reading area.
+	LectureBannerDone *ui.Signal[bool]
+	OutlinePlanning   *ui.Signal[bool]
+	StreamingNodeID   *ui.Signal[string]
+	StreamingPreview  *ui.Signal[string]
+	StreamingDone     *ui.Signal[bool]
 
 	// M5: Learning tree canvas state & Fork Q&A branching workspace.
 	TreeCollapsed        *ui.Signal[map[string]bool]
@@ -582,6 +586,7 @@ func New(cfgMgr *config.Manager, st *store.Store, opts ...Options) (*App, error)
 		ProviderFormStatus:     ui.NewSignal(""),
 		ProviderFormError:      ui.NewSignal(""),
 		LectureProgress:        ui.NewSignal(initialLectureProg),
+		LectureBannerDone:      ui.NewSignal(false),
 		OutlinePlanning:        ui.NewSignal(false),
 		StreamingNodeID:        ui.NewSignal(""),
 		StreamingPreview:       ui.NewSignal(""),

@@ -21,7 +21,7 @@
 
 # 临时分析与调试脚本（仅本地使用）
 /tmp_analysis/
-/internal/mathrender/zz_*.go
+/internal/**/zz_*.go
 
 # 编辑器与系统文件
 .DS_Store

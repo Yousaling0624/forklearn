@@ -195,6 +195,8 @@ func (r *Renderer) RenderBlock(tex string, onCopy func(string)) {
 				s.FontSize(13),
 				s.TextColor(mathTextColor),
 				s.LineHeight(1.45),
+				s.Width(s.Fill),
+				s.Wrap(true),
 			)
 		})
 		return
@@ -204,10 +206,6 @@ func (r *Renderer) RenderBlock(tex string, onCopy func(string)) {
 	if totalH < 24 {
 		totalH = 24
 	}
-	totalW := box.Width
-	if totalW < 24 {
-		totalW = 24
-	}
 
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -215,13 +213,27 @@ func (r *Renderer) RenderBlock(tex string, onCopy func(string)) {
 		s.PaddingY(12),
 		s.Gap(6),
 		s.Radius(8),
-		s.Align(s.Center),
 		s.Background(mathBlockBg),
 		s.BorderWidth(1),
 		s.BorderColor(mathBorderCol),
 	).Children(func() {
-		ui.Box().Style(s.Width(totalW), s.Height(totalH)).Draw(func(p *ui.Painter, rect ui.Rect) {
-			box.Paint(p, rect, mathTextColor)
+		ui.Box().Style(s.Width(s.Fill), s.Height(totalH)).Draw(func(p *ui.Painter, rect ui.Rect) {
+			if rect.W <= 0 {
+				return
+			}
+			// Center the formula when it fits; shrink it to fit when the
+			// reader column is narrower (e.g. wide aligned systems or the
+			// side panel open), instead of overflowing and clipping the page.
+			drawW := box.Width
+			if drawW > rect.W {
+				scale := rect.W / drawW
+				p.Transform(ui.Scaling(scale, scale).Then(ui.Translation(rect.X, rect.Y)), func() {
+					box.Paint(p, ui.Rect{}, mathTextColor)
+				})
+				return
+			}
+			x := rect.X + (rect.W-drawW)/2
+			box.Paint(p, ui.Rect{X: x, Y: rect.Y}, mathTextColor)
 		})
 		if onCopy != nil {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {

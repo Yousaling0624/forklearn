@@ -44,7 +44,6 @@ var (
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.PaddingX(32),
-		s.PaddingY(32),
 		s.Align(s.Center),
 		s.Background(macWindowBg),
 	)
@@ -53,12 +52,20 @@ var (
 		s.MaxWidth(720),
 		s.Grow(1),
 		s.MinHeight(0),
-		s.Gap(24),
+		s.Gap(12),
+	)
+	// readerScrollColumnStyle is the scrolling body of the reader: the header
+	// scrolls with the lecture so the full pane height is available for reading.
+	readerScrollColumnStyle = s.Of(
+		s.Width(s.Fill),
+		s.PaddingTop(24),
+		s.PaddingBottom(32),
+		s.Gap(20),
 	)
 	readerHeaderStyle = s.Of(
 		s.Width(s.Fill),
-		s.Gap(16),
-		s.PaddingBottom(24),
+		s.Gap(10),
+		s.PaddingBottom(16),
 		s.BorderWidth(0, 0, 1, 0),
 		s.BorderColor(macSeparator),
 	)
@@ -241,202 +248,204 @@ func (a *App) renderTrunkReaderPane() {
 			return a.ActiveNode.Get().ID != ""
 		}, func() {
 			ui.Column().Style(readerColumnStyle).Children(func() {
-				ui.Column().Style(readerHeaderStyle).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.Row().Style(subtleMetaPillStyle, s.Gap(8), s.Align(s.Center)).Children(func() {
-							ui.Show(func() bool {
-								n := a.ActiveNode.Get()
-								return n.IsFallbackNode || n.GenStatus == model.GenStatusFailed
-							}, func() {
-								ui.Box().Style(fallbackDotStyle)
-							})
-							ui.Text(func() string {
-								n := a.ActiveNode.Get()
-								base := fmt.Sprintf("%s · %s", nodeKindLabel(n.Kind), learnStatusLabel(n.LearnStatus))
-								if gl := genStatusLabel(n.GenStatus); gl != "" && !n.IsFallbackNode {
-									return base + " · " + gl
-								}
-								return base
-							}).Style(s.FontSize(12), s.FontWeight(s.Weight(400)), s.TextColor(macTextSecondary))
-						})
-
-						ui.Box().Style(s.Grow(1))
-
-						a.renderLearnStatusSelector(
-							func() string { return a.ActiveNodeID.Peek() },
-							func() model.LearnStatus { return a.ActiveNode.Get().LearnStatus },
-						)
-					})
-
-					ui.Text(func() string {
-						return cleanDisplayTitle(a.ActiveNode.Get().Title)
-					}).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.LineHeight(1.3))
-
-					ui.Show(func() bool {
-						n := a.ActiveNode.Get()
-						// Fallback nodes explain the failure inside their body copy; avoid repeating it here.
-						if n.IsFallbackNode {
-							return false
-						}
-						return strings.TrimSpace(effectiveNodeSummary(a.Nodes.Get(), n)) != ""
-					}, func() {
-						ui.Text(func() string {
-							return effectiveNodeSummary(a.Nodes.Get(), a.ActiveNode.Get())
-						}).Style(s.FontSize(15), s.FontWeight(s.Weight(400)), s.TextColor(macTextSecondary), s.LineHeight(1.8), s.Wrap(true), s.Width(s.Fill))
-					})
-
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-						primaryButton("新建分支").OnClick(func() {
-							a.OpenNewForkModal(a.ActiveNodeID.Peek(), "lesson_quote", a.ActiveNodeID.Peek(), a.SelectedQuote.Peek())
-						})
-
-						ui.Show(func() bool {
-							n := a.ActiveNode.Get()
-							return n.ID != "" && n.Kind != model.NodeKindRoot && n.Kind != model.NodeKindFork
-						}, func() {
-							ui.Button("重新解析").
-								Style(btnSecondaryStyle).
-								Disabled(func() bool { return a.ImportBusy.Get() }).
-								OnClick(func() {
-									a.RescanNodeRawFile(a.ActiveNode.Peek().ID)
-								})
-						})
-
-						// Fallback nodes caused by a stopped local MinerU service offer a one-click start
-						// right next to the reader, matching the hint in the node body.
-						ui.Show(func() bool {
-							n := a.ActiveNode.Get()
-							if !n.IsFallbackNode {
-								return false
-							}
-							rawErr := n.GenError
-							if rawErr == "" {
-								rawErr = n.Summary
-							}
-							return a.MinerUServerBusy.Get() || importer.IsMinerUServiceNotRunning(rawErr)
-						}, func() {
-							ui.Button(func() string {
-								if a.MinerUServerBusy.Get() {
-									return "正在启动 MinerU 服务…"
-								}
-								return "启动 MinerU 服务"
-							}).Style(btnSecondaryStyle).
-								Disabled(func() bool { return a.MinerUServerBusy.Get() }).
-								OnClick(func() {
-									a.StartMinerUServerAsync()
-								})
-						})
-
-						ui.Button("更多").Label("更多").Style(btnSecondaryStyle).PopoverMenuButton(func(m *ui.Menu) {
-							panelLabel := "显示右侧面板"
-							if a.RightPanelOpen.Peek() {
-								panelLabel = "隐藏右侧面板"
-							}
-							m.Item(panelLabel).OnClick(func() {
-								next := !a.RightPanelOpen.Peek()
-								a.RightPanelOpen.Set(next)
-								a.ForkDrawerOpen.Set(false)
-								if next {
-									a.RightPanelTab.Set(RightTabQuickAsk)
-								}
-							})
-
-							branchLabel := "分支列表"
-							n := a.ActiveNode.Peek()
-							if forks := directForksForNode(a.Nodes.Peek(), n.ID); len(forks) > 0 {
-								branchLabel = fmt.Sprintf("分支 (%d)", len(forks))
-							}
-							m.Item(branchLabel).OnClick(func() {
-								a.RightPanelTab.Set(RightTabForks)
-								a.RightPanelOpen.Set(true)
-							})
-
-							quizLabel := "随堂习题"
-							if cnt := a.ExerciseCounts.Peek()[n.ID]; cnt > 0 {
-								quizLabel = fmt.Sprintf("随堂习题 (%d)", cnt)
-							}
-							m.Item(quizLabel).OnClick(func() {
-								a.OpenQuizPanel()
-							})
-
-							showRescan := n.ID != "" && n.Kind != model.NodeKindRoot && n.Kind != model.NodeKindFork
-							showRegen := n.ID != "" && curriculum.IsLectureTarget(a.Nodes.Peek(), n.ID)
-							if showRescan || showRegen {
-								m.Separator()
-							}
-							if showRescan {
-								m.Item("重新解析").
-									Disabled(a.ImportBusy.Peek()).
-									OnClick(func() {
-										a.RescanNodeRawFile(a.ActiveNode.Peek().ID)
-									})
-							}
-							if showRegen {
-								m.Item("重新生成").OnClick(func() {
-									a.RegenerateActiveNode()
-								})
-							}
-						})
-
-						ui.Box().Style(s.Grow(1))
-					})
-
-					ui.Show(func() bool {
-						n := a.ActiveNode.Get()
-						return !n.IsFallbackNode && n.GenStatus == model.GenStatusFailed && n.GenError != ""
-					}, func() {
-						ui.Text(func() string {
-							return "精编失败：" + humanizeImportError(a.ActiveNode.Get().GenError)
-						}).Style(s.FontSize(12), s.TextColor(macDanger))
-					})
-				})
-
 				a.renderSelectionFloatingBar()
 				a.renderLocatedAnchorBanner()
 
 				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.PaddingBottom(32)).Children(func() {
-						readerContent := func() string {
-							n := a.ActiveNode.Get()
-							if n.ID == "" {
-								return ""
-							}
-							if a.StreamingNodeID.Get() == n.ID {
-								if preview := a.StreamingPreview.Get(); preview != "" {
-									return preview
+					ui.Column().Style(readerScrollColumnStyle).Children(func() {
+						ui.Column().Style(readerHeaderStyle).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Row().Style(subtleMetaPillStyle, s.Gap(8), s.Align(s.Center)).Children(func() {
+									ui.Show(func() bool {
+										n := a.ActiveNode.Get()
+										return n.IsFallbackNode || n.GenStatus == model.GenStatusFailed
+									}, func() {
+										ui.Box().Style(fallbackDotStyle)
+									})
+									ui.Text(func() string {
+										n := a.ActiveNode.Get()
+										base := fmt.Sprintf("%s · %s", nodeKindLabel(n.Kind), learnStatusLabel(n.LearnStatus))
+										if gl := genStatusLabel(n.GenStatus); gl != "" && !n.IsFallbackNode {
+											return base + " · " + gl
+										}
+										return base
+									}).Style(s.FontSize(12), s.FontWeight(s.Weight(400)), s.TextColor(macTextSecondary))
+								})
+
+								ui.Box().Style(s.Grow(1))
+
+								a.renderLearnStatusSelector(
+									func() string { return a.ActiveNodeID.Peek() },
+									func() model.LearnStatus { return a.ActiveNode.Get().LearnStatus },
+								)
+							})
+
+							ui.Text(func() string {
+								return cleanDisplayTitle(a.ActiveNode.Get().Title)
+							}).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.LineHeight(1.3))
+
+							ui.Show(func() bool {
+								n := a.ActiveNode.Get()
+								// Fallback nodes explain the failure inside their body copy; avoid repeating it here.
+								if n.IsFallbackNode {
+									return false
 								}
-								if n.ContentMD != "" {
-									return n.ContentMD
+								return strings.TrimSpace(effectiveNodeSummary(a.Nodes.Get(), n)) != ""
+							}, func() {
+								ui.Text(func() string {
+									return effectiveNodeSummary(a.Nodes.Get(), a.ActiveNode.Get())
+								}).Style(s.FontSize(15), s.FontWeight(s.Weight(400)), s.TextColor(macTextSecondary), s.LineHeight(1.8), s.Wrap(true), s.Width(s.Fill))
+							})
+
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+								primaryButton("新建分支").OnClick(func() {
+									a.OpenNewForkModal(a.ActiveNodeID.Peek(), "lesson_quote", a.ActiveNodeID.Peek(), a.SelectedQuote.Peek())
+								})
+
+								ui.Show(func() bool {
+									n := a.ActiveNode.Get()
+									return n.ID != "" && n.Kind != model.NodeKindRoot && n.Kind != model.NodeKindFork
+								}, func() {
+									ui.Button("重新解析").
+										Style(btnSecondaryStyle).
+										Disabled(func() bool { return a.ImportBusy.Get() }).
+										OnClick(func() {
+											a.RescanNodeRawFile(a.ActiveNode.Peek().ID)
+										})
+								})
+
+								// Fallback nodes caused by a stopped local MinerU service offer a one-click start
+								// right next to the reader, matching the hint in the node body.
+								ui.Show(func() bool {
+									n := a.ActiveNode.Get()
+									if !n.IsFallbackNode {
+										return false
+									}
+									rawErr := n.GenError
+									if rawErr == "" {
+										rawErr = n.Summary
+									}
+									return a.MinerUServerBusy.Get() || importer.IsMinerUServiceNotRunning(rawErr)
+								}, func() {
+									ui.Button(func() string {
+										if a.MinerUServerBusy.Get() {
+											return "正在启动 MinerU 服务…"
+										}
+										return "启动 MinerU 服务"
+									}).Style(btnSecondaryStyle).
+										Disabled(func() bool { return a.MinerUServerBusy.Get() }).
+										OnClick(func() {
+											a.StartMinerUServerAsync()
+										})
+								})
+
+								ui.Button("更多").Label("更多").Style(btnSecondaryStyle).PopoverMenuButton(func(m *ui.Menu) {
+									panelLabel := "显示右侧面板"
+									if a.RightPanelOpen.Peek() {
+										panelLabel = "隐藏右侧面板"
+									}
+									m.Item(panelLabel).OnClick(func() {
+										next := !a.RightPanelOpen.Peek()
+										a.RightPanelOpen.Set(next)
+										a.ForkDrawerOpen.Set(false)
+										if next {
+											a.RightPanelTab.Set(RightTabQuickAsk)
+										}
+									})
+
+									branchLabel := "分支列表"
+									n := a.ActiveNode.Peek()
+									if forks := directForksForNode(a.Nodes.Peek(), n.ID); len(forks) > 0 {
+										branchLabel = fmt.Sprintf("分支 (%d)", len(forks))
+									}
+									m.Item(branchLabel).OnClick(func() {
+										a.RightPanelTab.Set(RightTabForks)
+										a.RightPanelOpen.Set(true)
+									})
+
+									quizLabel := "随堂习题"
+									if cnt := a.ExerciseCounts.Peek()[n.ID]; cnt > 0 {
+										quizLabel = fmt.Sprintf("随堂习题 (%d)", cnt)
+									}
+									m.Item(quizLabel).OnClick(func() {
+										a.OpenQuizPanel()
+									})
+
+									showRescan := n.ID != "" && n.Kind != model.NodeKindRoot && n.Kind != model.NodeKindFork
+									showRegen := n.ID != "" && curriculum.IsLectureTarget(a.Nodes.Peek(), n.ID)
+									if showRescan || showRegen {
+										m.Separator()
+									}
+									if showRescan {
+										m.Item("重新解析").
+											Disabled(a.ImportBusy.Peek()).
+											OnClick(func() {
+												a.RescanNodeRawFile(a.ActiveNode.Peek().ID)
+											})
+									}
+									if showRegen {
+										m.Item("重新生成").OnClick(func() {
+											a.RegenerateActiveNode()
+										})
+									}
+								})
+
+								ui.Box().Style(s.Grow(1))
+							})
+
+							ui.Show(func() bool {
+								n := a.ActiveNode.Get()
+								return !n.IsFallbackNode && n.GenStatus == model.GenStatusFailed && n.GenError != ""
+							}, func() {
+								ui.Text(func() string {
+									return "精编失败：" + humanizeImportError(a.ActiveNode.Get().GenError)
+								}).Style(s.FontSize(12), s.TextColor(macDanger))
+							})
+						})
+
+						ui.Column().Style(s.Width(s.Fill)).Children(func() {
+							readerContent := func() string {
+								n := a.ActiveNode.Get()
+								if n.ID == "" {
+									return ""
 								}
-								return "_正在调用 AI 精编本节讲义…_"
-							}
-							if n.ContentMD == "" {
-								if n.GenStatus == model.GenStatusQueued {
-									return "_本节已加入精讲队列，正在等待生成…_"
+								if a.StreamingNodeID.Get() == n.ID {
+									if preview := a.StreamingPreview.Get(); preview != "" {
+										return preview
+									}
+									if n.ContentMD != "" {
+										return n.ContentMD
+									}
+									return "_正在调用 AI 精编本节讲义…_"
 								}
-								return "该节点暂无讲义正文。"
-							}
-							return n.ContentMD
-						}
-						readerDone := func() bool {
-							n := a.ActiveNode.Get()
-							if n.ID != "" && a.StreamingNodeID.Get() == n.ID {
-								return a.StreamingDone.Get()
-							}
-							return true
-						}
-						a.renderSelectableMarkdown("lesson", func() string { return a.ActiveNodeID.Peek() }, func() string {
-							n := a.ActiveNode.Get()
-							content := readerContent()
-							if n.IsFallbackNode && a.StreamingNodeID.Get() != n.ID {
-								rawErr := n.GenError
-								if rawErr == "" {
-									rawErr = strings.TrimPrefix(strings.TrimSpace(n.Summary), "解析失败待整理兜底节点：")
+								if n.ContentMD == "" {
+									if n.GenStatus == model.GenStatusQueued {
+										return "_本节已加入精讲队列，正在等待生成…_"
+									}
+									return "该节点暂无讲义正文。"
 								}
-								content = importer.NormalizeFallbackContent(n.SourceFile, rawErr, content)
+								return n.ContentMD
 							}
-							return stripReaderDuplicateHeader(n, content)
-						}, readerDone)
+							readerDone := func() bool {
+								n := a.ActiveNode.Get()
+								if n.ID != "" && a.StreamingNodeID.Get() == n.ID {
+									return a.StreamingDone.Get()
+								}
+								return true
+							}
+							a.renderSelectableMarkdown("lesson", func() string { return a.ActiveNodeID.Peek() }, func() string {
+								n := a.ActiveNode.Get()
+								content := readerContent()
+								if n.IsFallbackNode && a.StreamingNodeID.Get() != n.ID {
+									rawErr := n.GenError
+									if rawErr == "" {
+										rawErr = strings.TrimPrefix(strings.TrimSpace(n.Summary), "解析失败待整理兜底节点：")
+									}
+									content = importer.NormalizeFallbackContent(n.SourceFile, rawErr, content)
+								}
+								return stripReaderDuplicateHeader(n, content)
+							}, readerDone)
+						})
 					})
 				})
 			})

@@ -25,6 +25,7 @@ type drawOp struct {
 	w        float32
 	fontSize float32
 	bold     bool
+	italic   bool
 	x2, y2   float32
 	strokeW  float32
 	pts      [][2]float32
@@ -50,7 +51,9 @@ func (b *LayoutBox) Paint(p *ui.Painter, r ui.Rect, col s.Color) {
 		case opText:
 			st := s.Of(s.FontSize(op.fontSize), s.SingleLine(true))
 			if op.bold {
-				st = s.Of(s.FontSize(op.fontSize), s.FontWeight(s.Bold), s.SingleLine(true))
+				st = s.Of(st, s.FontWeight(s.Bold))
+			} else if op.italic {
+				st = s.Of(st, s.Italic(true))
 			}
 			maxW := op.w + op.fontSize*2
 			if maxW < 40 {
@@ -112,8 +115,11 @@ func layoutNode(n *mathNode, fontSize float32, display bool) *LayoutBox {
 			Depth:  fontSize * 0.22,
 		}
 
-	case nodeSymbol, nodeNumber, nodeText:
-		return layoutTextBox(n.text, fontSize, n.bold, 0)
+	case nodeSymbol:
+		return layoutTextBox(n.text, fontSize, n.bold, n.italic && !n.bold, 0)
+
+	case nodeNumber, nodeText:
+		return layoutTextBox(n.text, fontSize, n.bold, false, 0)
 
 	case nodeOperator:
 		if n.isBigOp {
@@ -121,13 +127,13 @@ func layoutNode(n *mathNode, fontSize float32, display bool) *LayoutBox {
 			if display {
 				bigFS = fontSize * 1.55
 			}
-			return layoutTextBox(n.text, bigFS, false, fontSize*0.12)
+			return layoutTextBox(n.text, bigFS, false, false, fontSize*0.12)
 		}
 		pad := fontSize * 0.14
 		if n.text == "," || n.text == ";" || n.text == ":" {
 			pad = fontSize * 0.06
 		}
-		return layoutTextBox(n.text, fontSize, n.bold, pad)
+		return layoutTextBox(n.text, fontSize, n.bold, false, pad)
 
 	case nodeRow:
 		return layoutRow(n.children, fontSize, display)
@@ -149,6 +155,12 @@ func layoutNode(n *mathNode, fontSize float32, display bool) *LayoutBox {
 
 	case nodeMatrix:
 		return layoutMatrix(n, fontSize, display)
+
+	case nodeBrace:
+		return layoutBrace(n, fontSize, display)
+
+	case nodeUnderOver:
+		return layoutUnderOver(n, fontSize, display)
 
 	default:
 		return &LayoutBox{Height: fontSize * 0.8, Depth: fontSize * 0.2}
@@ -186,10 +198,8 @@ func estimateTextWidth(text string, fontSize float32, bold bool) float32 {
 	return em * fontSize
 }
 
-func layoutTextBox(text string, fontSize float32, bold bool, sidePad float32) *LayoutBox {
-	w := estimateTextWidth(text, fontSize, bold)
-	ascent := fontSize * 0.82
-	descent := fontSize * 0.24
+func layoutTextBox(text string, fontSize float32, bold, italic bool, sidePad float32) *LayoutBox {
+	w, ascent, descent := measureText(text, fontSize, bold, italic)
 	if utf8.RuneCountInString(text) == 0 {
 		return &LayoutBox{Height: ascent, Depth: descent}
 	}
@@ -205,6 +215,7 @@ func layoutTextBox(text string, fontSize float32, bold bool, sidePad float32) *L
 			w:        w,
 			fontSize: fontSize,
 			bold:     bold,
+			italic:   italic,
 		}},
 	}
 }
@@ -353,7 +364,6 @@ func layoutSqrt(n *mathNode, fontSize float32, display bool) *LayoutBox {
 }
 
 func layoutScript(n *mathNode, fontSize float32, display bool) *LayoutBox {
-	base := layoutNode(n.num, fontSize, display)
 	scriptFS := fontSize * 0.68
 	var subBox, supBox *LayoutBox
 	if n.sub != nil {
@@ -363,8 +373,32 @@ func layoutScript(n *mathNode, fontSize float32, display bool) *LayoutBox {
 		supBox = layoutNode(n.sup, scriptFS, false)
 	}
 
-	// Display-mode big operators place limits above and below the operator.
-	if display && n.isBigOp {
+	// A brace under/over a body carries its label directly below/above the
+	// brace (e.g. \underbrace{xx\cdots x}_{n}) rather than beside the base.
+	if n.num != nil && n.num.kind == nodeBrace {
+		body := layoutNode(n.num.num, fontSize, display)
+		over := n.num.text == "over"
+		var label *LayoutBox
+		labelBelow := !over
+		switch {
+		case over && supBox != nil:
+			label, labelBelow = supBox, false
+		case over && subBox != nil:
+			label, labelBelow = subBox, true
+		case !over && subBox != nil:
+			label, labelBelow = subBox, true
+		case !over && supBox != nil:
+			label, labelBelow = supBox, false
+		}
+		return buildBraceBoxWithLabel(over, body, label, labelBelow, fontSize)
+	}
+
+	base := layoutNode(n.num, fontSize, display)
+
+	// Display-mode big operators place limits above and below the operator
+	// when a lower limit is present. A lone superscript on operators such as
+	// \sum^+ stays a side script so it reads as Σ⁺ rather than a limit.
+	if display && n.isBigOp && n.sub != nil {
 		gap := fontSize * 0.10
 		maxW := base.Width
 		if subBox != nil && subBox.Width > maxW {
@@ -408,8 +442,17 @@ func layoutScript(n *mathNode, fontSize float32, display bool) *LayoutBox {
 		scriptW = supBox.Width
 	}
 
-	supRaise := fontSize * 0.36
+	supRaise := fontSize * 0.38
 	subDrop := fontSize * 0.24
+	if subBox != nil && supBox != nil {
+		// When both scripts share one x position, keep the superscript's
+		// bottom-clear of the subscript's top instead of letting them collide.
+		supRaise = fontSize * 0.44
+		gap := fontSize * 0.06
+		if minDrop := subBox.Height + supBox.Depth - supRaise + gap; minDrop > subDrop {
+			subDrop = minDrop
+		}
+	}
 
 	totalH := base.Height
 	if supBox != nil {
@@ -444,6 +487,161 @@ func layoutScript(n *mathNode, fontSize float32, display bool) *LayoutBox {
 		subBaseline := totalH + subDrop
 		subBox.shift(sx, subBaseline-subBox.Height)
 		out.Ops = append(out.Ops, subBox.Ops...)
+	}
+	return out
+}
+
+// layoutBrace lays out \underbrace{body} / \overbrace{body}: the body with a
+// curly brace drawn beneath (or above) it. Labels attached through scripts
+// are placed by buildBraceBoxWithLabel.
+func layoutBrace(n *mathNode, fontSize float32, display bool) *LayoutBox {
+	body := layoutNode(n.num, fontSize, display)
+	return buildBraceBox(n.text == "over", body, fontSize)
+}
+
+// layoutBrace lays out \underbrace{body} / \overbrace{body}: the body with a
+// curly brace drawn beneath (or above) it. Labels attached through scripts
+// are placed by buildBraceBoxWithLabel.
+func buildBraceBox(over bool, body *LayoutBox, fontSize float32) *LayoutBox {
+	return buildBraceBoxWithLabel(over, body, nil, !over, fontSize)
+}
+
+func buildBraceBoxWithLabel(over bool, body *LayoutBox, label *LayoutBox, labelBelow bool, fontSize float32) *LayoutBox {
+	if body == nil {
+		body = &LayoutBox{Height: fontSize * 0.82, Depth: fontSize * 0.24}
+	}
+	braceH := fontSize * 0.34
+	gap := fontSize * 0.08
+	labelGap := fontSize * 0.06
+	width := body.Width
+	if label != nil && label.Width > width {
+		width = label.Width
+	}
+
+	out := &LayoutBox{Width: width}
+	bodyX := (width - body.Width) / 2
+
+	var cursor float32
+	if over {
+		topSpace := braceH + gap
+		if label != nil && !labelBelow {
+			topSpace += label.Height + label.Depth + labelGap
+		}
+		cursor = topSpace
+		out.Height = cursor + body.Height
+		out.Depth = body.Depth
+		braceTop := cursor - gap - braceH
+		if label != nil && !labelBelow {
+			labelY := braceTop - labelGap - label.Height - label.Depth
+			label.shift((width-label.Width)/2, labelY)
+			out.Ops = append(out.Ops, label.Ops...)
+		}
+		out.Ops = append(out.Ops, braceDrawOps(true, bodyX, braceTop, body.Width, braceH, fontSize)...)
+		body.shift(bodyX, cursor)
+		out.Ops = append(out.Ops, body.Ops...)
+		// A label on the far side (e.g. \overbrace{...}_x) goes below the body.
+		if label != nil && labelBelow {
+			labelY := cursor + body.Height + body.Depth + labelGap
+			label.shift((width-label.Width)/2, labelY)
+			out.Ops = append(out.Ops, label.Ops...)
+			if d := cursor + body.Height + body.Depth + labelGap + label.Height + label.Depth; d > out.Height {
+				out.Depth = d - out.Height
+			}
+		}
+		return out
+	}
+
+	out.Height = body.Height
+	body.shift(bodyX, 0)
+	out.Ops = append(out.Ops, body.Ops...)
+	braceTop := body.Height + body.Depth + gap
+	out.Ops = append(out.Ops, braceDrawOps(false, bodyX, braceTop, body.Width, braceH, fontSize)...)
+	bottom := braceTop + braceH
+	if label != nil && labelBelow {
+		labelY := bottom + labelGap
+		label.shift((width-label.Width)/2, labelY)
+		out.Ops = append(out.Ops, label.Ops...)
+		bottom = labelY + label.Height + label.Depth
+	} else if label != nil {
+		// A label on top of an under-brace (e.g. \underbrace{...}^x) sits
+		// above the body; move the whole box down so it stays inside the box.
+		labelY := -label.Height - label.Depth - labelGap
+		raise := -labelY
+		label.shift((width-label.Width)/2, labelY+raise)
+		out.shiftAll(0, raise)
+		out.Ops = append(out.Ops, label.Ops...)
+		out.Height += raise
+		bottom += raise
+	}
+	out.Depth = bottom - out.Height
+	if out.Depth < fontSize*0.24 {
+		out.Depth = fontSize * 0.24
+	}
+	return out
+}
+
+// shiftAll moves every op and stored offset down by dy.
+func (b *LayoutBox) shiftAll(dx, dy float32) {
+	b.shift(dx, dy)
+}
+
+// braceDrawOps returns the polyline that draws a horizontal curly brace.
+func braceDrawOps(over bool, x, y, w, h, fontSize float32) []drawOp {
+	if w < 2 {
+		w = 2
+	}
+	sw := max32(1.0, fontSize*0.07)
+	bar := h * 0.42
+	if over {
+		// Arch up in the middle: ends low, tip up.
+		pts := [][2]float32{
+			{x, y + h},
+			{x + w*0.06, y + bar},
+			{x + w*0.44, y + bar},
+			{x + w*0.5, y},
+			{x + w*0.56, y + bar},
+			{x + w*0.94, y + bar},
+			{x + w, y + h},
+		}
+		return []drawOp{{kind: opPolyline, strokeW: sw, pts: pts}}
+	}
+	// Under-brace: ends high, tip low.
+	pts := [][2]float32{
+		{x, y},
+		{x + w*0.06, y + bar},
+		{x + w*0.44, y + bar},
+		{x + w*0.5, y + h},
+		{x + w*0.56, y + bar},
+		{x + w*0.94, y + bar},
+		{x + w, y},
+	}
+	return []drawOp{{kind: opPolyline, strokeW: sw, pts: pts}}
+}
+
+// layoutUnderOver builds \overset{label}{base}, \underset{label}{base} and
+// \stackrel{label}{base}: the base with a small label centered above or below.
+func layoutUnderOver(n *mathNode, fontSize float32, display bool) *LayoutBox {
+	base := layoutNode(n.num, fontSize, display)
+	label := layoutNode(n.sub, fontSize*0.68, false)
+	over := n.text == "over"
+	width := max32(base.Width, label.Width)
+	gap := fontSize * 0.08
+	labelH := label.Height + label.Depth
+	out := &LayoutBox{Width: width}
+	if over {
+		out.Height = labelH + gap + base.Height
+		out.Depth = base.Depth
+		label.shift((width-label.Width)/2, 0)
+		out.Ops = append(out.Ops, label.Ops...)
+		base.shift((width-base.Width)/2, labelH+gap)
+		out.Ops = append(out.Ops, base.Ops...)
+	} else {
+		out.Height = base.Height
+		out.Depth = base.Depth + gap + labelH
+		base.shift((width-base.Width)/2, 0)
+		out.Ops = append(out.Ops, base.Ops...)
+		label.shift((width-label.Width)/2, base.Height+base.Depth+gap)
+		out.Ops = append(out.Ops, label.Ops...)
 	}
 	return out
 }
@@ -629,7 +827,7 @@ func layoutAccent(n *mathNode, fontSize float32, display bool) *LayoutBox {
 	}
 
 	accFS := fontSize * 0.72
-	accW := estimateTextWidth(n.text, accFS, false)
+	accW, _, _ := measureText(n.text, accFS, false, false)
 	topSpace := fontSize * 0.28
 	body.shift(0, topSpace)
 	out := &LayoutBox{

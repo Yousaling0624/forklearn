@@ -132,6 +132,159 @@ func TestConcurrentCacheAccess(t *testing.T) {
 	}
 }
 
+func findTextOp(box *LayoutBox, text string) (drawOp, bool) {
+	if box == nil {
+		return drawOp{}, false
+	}
+	for _, op := range box.Ops {
+		if op.kind == opText && op.text == text {
+			return op, true
+		}
+	}
+	return drawOp{}, false
+}
+
+func TestOversetUndersetAndBraceLayout(t *testing.T) {
+	r := NewRenderer(32)
+
+	// \overset / \stackrel put the label above the base.
+	box, ok := r.Layout(`\overset{\text{def}}{=}`, 15, 1.0, false, true)
+	if !ok || box == nil {
+		t.Fatal(`expected \overset to lay out`)
+	}
+	label, okL := findTextOp(box, "def")
+	base, okB := findTextOp(box, "=")
+	if !okL || !okB {
+		t.Fatalf(`expected "def" and "=" ops, got %+v`, box.Ops)
+	}
+	_, ascL, descL := measureText(label.text, label.fontSize, label.bold, label.italic)
+	if label.y+ascL+descL > base.y+0.01 {
+		t.Fatalf("overset label should sit above base: label bottom=%.2f base top=%.2f", label.y+ascL+descL, base.y)
+	}
+
+	// \underset puts the label below the base.
+	under, ok := r.Layout(`\underset{x \to 0}{\lim}`, 15, 1.0, false, true)
+	if !ok || under == nil {
+		t.Fatal(`expected \underset to lay out`)
+	}
+	if len(under.Ops) == 0 || under.Width <= 0 || under.Height+under.Depth <= 0 {
+		t.Fatalf("underset produced invalid geometry: %+v", under)
+	}
+
+	// \underbrace draws a 7-point brace polyline beneath the body with the label below it.
+	ub, ok := r.Layout(`\underbrace{a+b+\cdots+z}_{n\text{个}}`, 15, 1.0, false, true)
+	if !ok || ub == nil {
+		t.Fatal(`expected \underbrace to lay out`)
+	}
+	braceFound := false
+	braceBottom := float32(-1e9)
+	for _, op := range ub.Ops {
+		if op.kind == opPolyline && len(op.pts) == 7 {
+			braceFound = true
+			for _, pt := range op.pts {
+				if pt[1] > braceBottom {
+					braceBottom = pt[1]
+				}
+			}
+		}
+	}
+	if !braceFound {
+		t.Fatalf("underbrace should emit a brace polyline, got %+v", ub.Ops)
+	}
+	uLabel, ok := findTextOp(ub, "个")
+	if !ok {
+		t.Fatalf(`underbrace label "个" missing from ops: %+v`, ub.Ops)
+	}
+	if uLabel.y < braceBottom {
+		t.Fatalf("underbrace label should sit below the brace: label y=%.2f brace bottom=%.2f", uLabel.y, braceBottom)
+	}
+
+	// \overbrace mirrors it: brace above the body, label above the brace.
+	ob, ok := r.Layout(`\overbrace{x_1+\cdots+x_n}^{n\text{个}}`, 15, 1.0, false, true)
+	if !ok || ob == nil {
+		t.Fatal(`expected \overbrace to lay out`)
+	}
+	braceTop := float32(1e9)
+	braceFound = false
+	for _, op := range ob.Ops {
+		if op.kind == opPolyline && len(op.pts) == 7 {
+			braceFound = true
+			for _, pt := range op.pts {
+				if pt[1] < braceTop {
+					braceTop = pt[1]
+				}
+			}
+		}
+	}
+	if !braceFound {
+		t.Fatalf("overbrace should emit a brace polyline, got %+v", ob.Ops)
+	}
+	oLabel, ok := findTextOp(ob, "个")
+	if !ok {
+		t.Fatalf(`overbrace label "个" missing from ops: %+v`, ob.Ops)
+	}
+	_, labelAsc, labelDesc := measureText(oLabel.text, oLabel.fontSize, oLabel.bold, oLabel.italic)
+	if oLabel.y+labelAsc+labelDesc > braceTop+0.01 {
+		t.Fatalf("overbrace label should sit above the brace: label bottom=%.2f brace top=%.2f", oLabel.y+labelAsc+labelDesc, braceTop)
+	}
+}
+
+func TestSubSuperscriptsDoNotOverlap(t *testing.T) {
+	r := NewRenderer(32)
+	cases := []struct {
+		tex string
+		sub string
+		sup string
+	}{
+		{`W_i^Q`, "i", "Q"},
+		{`p_k^+`, "k", "+"},
+		{`\mathbf{W}_Q^K`, "Q", "K"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tex, func(t *testing.T) {
+			box, ok := r.Layout(tc.tex, 15, 1.0, false, false)
+			if !ok || box == nil {
+				t.Fatalf("expected %q to lay out", tc.tex)
+			}
+			sub, okS := findTextOp(box, tc.sub)
+			sup, okP := findTextOp(box, tc.sup)
+			if !okS || !okP {
+				t.Fatalf("missing script ops for %q", tc.tex)
+			}
+			_, supAsc, supDesc := measureText(sup.text, sup.fontSize, sup.bold, sup.italic)
+			if sup.y > sub.y {
+				t.Fatalf("expected superscript %q above subscript %q", tc.sup, tc.sub)
+			}
+			supBottom := sup.y + supAsc + supDesc
+			if supBottom > sub.y+0.01 {
+				t.Fatalf("%s: superscript %q (bottom=%.2f) overlaps subscript %q (top=%.2f)", tc.tex, tc.sup, supBottom, tc.sub, sub.y)
+			}
+		})
+	}
+}
+
+func TestLoneSuperOnDisplayBigOperatorStaysSideScript(t *testing.T) {
+	r := NewRenderer(32)
+	sumBox, ok := r.Layout(`\sum`, 15, 1.0, false, true)
+	if !ok || sumBox == nil {
+		t.Fatal(`expected \sum to lay out`)
+	}
+	plusBox, ok := r.Layout(`\sum^+`, 15, 1.0, false, true)
+	if !ok || plusBox == nil {
+		t.Fatal(`expected \sum^+ to lay out`)
+	}
+	if plusBox.Width <= sumBox.Width+1 {
+		t.Fatalf("expected side superscript to widen the box: sum=%.2f sum^+=%.2f", sumBox.Width, plusBox.Width)
+	}
+	plus, ok := findTextOp(plusBox, "+")
+	if !ok {
+		t.Fatalf("plus op missing from \\sum^+ ops: %+v", plusBox.Ops)
+	}
+	if plus.x < sumBox.Width*0.95 {
+		t.Fatalf("expected + to the right of the operator, got x=%.2f (operator width=%.2f)", plus.x, sumBox.Width)
+	}
+}
+
 func TestMarkdownIntegrationWithUITester(t *testing.T) {
 	r := NewRenderer(64)
 	var copied string
