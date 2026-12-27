@@ -30,6 +30,19 @@ type RescanResult struct {
 	UpdatedNodeID string
 }
 
+type rescanTarget struct {
+	node     model.Node
+	rawPath  string
+	fileName string
+	create   bool
+}
+
+type rescanParseOutcome struct {
+	md         string
+	usedEngine string
+	err        error
+}
+
 // RescanCourseFiles re-parses archived files in <course>/raw/ and updates the corresponding
 // nodes in place (removing [待整理] fallback state when parsing succeeds).
 func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onProgress func(ImportProgress)) (*RescanResult, error) {
@@ -86,12 +99,6 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 		return "", ""
 	}
 
-	type rescanTarget struct {
-		node     model.Node
-		rawPath  string
-		fileName string
-		create   bool
-	}
 	var targets []rescanTarget
 	seenRaw := make(map[string]struct{})
 	addTarget := func(t rescanTarget) {
@@ -255,12 +262,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 	}
 
 	// Parse files concurrently with a bounded worker pool (up to 4 workers) to avoid serial bottlenecks.
-	type parseOutcome struct {
-		md         string
-		usedEngine string
-		err        error
-	}
-	outcomes := make([]parseOutcome, len(targets))
+	outcomes := make([]rescanParseOutcome, len(targets))
 	workers := len(targets)
 	if workers > 4 {
 		workers = 4
@@ -279,7 +281,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 			defer wg.Done()
 			for idx := range jobs {
 				if ctx.Err() != nil {
-					outcomes[idx] = parseOutcome{err: ctx.Err()}
+					outcomes[idx] = rescanParseOutcome{err: ctx.Err()}
 					continue
 				}
 				t := targets[idx]
@@ -291,7 +293,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 				stem := strings.TrimSuffix(t.fileName, filepath.Ext(t.fileName))
 				assetPrefix := fmt.Sprintf("rescan_%02d_%s", idx+1, stem)
 				md, usedEngine, parseErr := p.parseSingleFile(ctx, enginePref, req.CustomCommand, t.rawPath, materialsDir, assetsDir, assetPrefix)
-				outcomes[idx] = parseOutcome{
+				outcomes[idx] = rescanParseOutcome{
 					md:         md,
 					usedEngine: usedEngine,
 					err:        parseErr,
@@ -305,6 +307,10 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 	wg.Wait()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+
+	if req.OnlyNodeID == "" && rescanCanRebuildOutline(nodes, targets, req.OnlyFallback) {
+		return p.rebuildOutlineFromRescan(ctx, course, nodes, targets, outcomes, materialsDir, sectionsDir, sourcePath, res, emit)
 	}
 
 	for idx, t := range targets {

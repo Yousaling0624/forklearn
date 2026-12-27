@@ -19,6 +19,9 @@ var (
 
 	// Trailing part/split markers stripped when computing chapter merge keys.
 	partSuffixRe = regexp.MustCompile(`(?i)(?:[\s_\-]*[\(（](?:上|下|中|续|完|[0-9]+|[一二三四五六七八九十]+|part\s*[0-9]+)[\)）]|[\s_\-]+(?:上|下|中|part\s*[0-9]+|p[0-9]+|[0-9]+))+$`)
+
+	// Leading section numbering such as "3.2.2" or "2.4.1" used to collapse repeated headings.
+	sectionNumberRe = regexp.MustCompile(`^([0-9]{1,2}(?:\.[0-9]{1,2})+)`)
 )
 
 // NormalizeHeadings promotes recognizable plain-text chapter and section headings
@@ -153,6 +156,86 @@ func stripPartSuffix(title string) string {
 		return strings.TrimSpace(title)
 	}
 	return cleaned
+}
+
+// ChapterMergeKey returns the canonical grouping key for a chapter title so split files
+// or repeated chapter headings merge under a single chapter node.
+func ChapterMergeKey(title string) string { return chapterMergeKey(title) }
+
+// SectionMergeKey returns a canonical grouping key for a section heading. Headings that
+// share the same leading section number (e.g. "2.2.2 确定的有限自动机" and
+// "2.2.2  确定的有限自动机") or the same normalized title are treated as the same section,
+// which collapses page-header repeats in PDF-extracted Markdown.
+func SectionMergeKey(title string) string {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return ""
+	}
+	if m := sectionNumberRe.FindStringSubmatch(trimmed); len(m) >= 2 {
+		return "num:" + m[1]
+	}
+	return "title:" + normalizeHeadingKey(trimmed)
+}
+
+// IsNoiseHeadingTitle reports whether a heading is a table-of-contents or otherwise
+// non-content label that should not become a section node.
+func IsNoiseHeadingTitle(title string) bool {
+	switch normalizeHeadingKey(title) {
+	case "", "目录", "Ŀ¼", "目 录", "本章目录", "本节目录", "本章内容", "contents", "table of contents":
+		return true
+	}
+	return false
+}
+
+func normalizeHeadingKey(title string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(title))), " ")
+}
+
+// CanonicalChapterTitle derives the shared chapter title for a group of split files.
+func CanonicalChapterTitle(titles []string) string { return canonicalChapterTitle(titles) }
+
+// canonicalChapterTitle derives the shared chapter title for a group of split files,
+// e.g. ["第3章 语法分析1-文法", "第3章 语法分析2-概论与常用集合"] -> "第3章 语法分析".
+func canonicalChapterTitle(titles []string) string {
+	var cleaned []string
+	for _, t := range titles {
+		if s := strings.TrimSpace(t); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	if len(cleaned) == 1 {
+		return stripPartSuffix(cleaned[0])
+	}
+	prefix := strings.TrimSpace(commonPrefixRunes(cleaned))
+	prefix = strings.TrimSpace(strings.TrimRight(prefix, " \t-_—–:：、.·,，/\\|([（【{0123456789０１２３４５６７８９"))
+	if len([]rune(prefix)) >= 4 {
+		return prefix
+	}
+	return stripPartSuffix(cleaned[0])
+}
+
+func commonPrefixRunes(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	base := []rune(values[0])
+	n := len(base)
+	for _, v := range values[1:] {
+		r := []rune(v)
+		if len(r) < n {
+			n = len(r)
+		}
+		for i := 0; i < n; i++ {
+			if r[i] != base[i] {
+				n = i
+				break
+			}
+		}
+	}
+	return string(base[:n])
 }
 
 // chapterMergeKey returns a canonical grouping key for a chapter title so split files

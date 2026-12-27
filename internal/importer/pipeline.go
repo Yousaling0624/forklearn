@@ -100,6 +100,132 @@ type OutlineEntry struct {
 	Sections    []OutlineEntry `json:"sections,omitempty"`
 }
 
+type parsedChunk struct {
+	fileName string
+	title    string
+	content  string
+}
+
+type chunkGroup struct {
+	key            string
+	canonicalTitle string
+	chunks         []parsedChunk
+}
+
+type fileSpan struct {
+	fileName  string
+	startLine int
+	endLine   int
+}
+
+func chunkPrimaryTitle(ch parsedChunk) string {
+	_, first := countTopLevelHeadings(ch.content)
+	if first == "" {
+		first = ch.title
+	}
+	return first
+}
+
+// groupParsedChunks groups split files that belong to the same chapter (preserving first-seen order).
+func groupParsedChunks(chunks []parsedChunk) []chunkGroup {
+	var groups []chunkGroup
+	groupIdxByKey := make(map[string]int)
+	for _, ch := range chunks {
+		topCount, firstHeading := countTopLevelHeadings(ch.content)
+		if topCount > 1 {
+			// Multi-chapter file (e.g. full textbook): keep intact without merging into another group.
+			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}})
+			continue
+		}
+		primaryTitle := firstHeading
+		if primaryTitle == "" {
+			primaryTitle = ch.title
+		}
+		key := chapterMergeKey(primaryTitle)
+		if key != "" {
+			if gi, exists := groupIdxByKey[key]; exists {
+				groups[gi].chunks = append(groups[gi].chunks, ch)
+				continue
+			}
+			groupIdxByKey[key] = len(groups)
+			groups = append(groups, chunkGroup{key: key, chunks: []parsedChunk{ch}})
+		} else {
+			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}})
+		}
+	}
+	for gi := range groups {
+		grp := &groups[gi]
+		if len(grp.chunks) == 0 {
+			continue
+		}
+		if len(grp.chunks) == 1 {
+			grp.canonicalTitle = chunkPrimaryTitle(grp.chunks[0])
+			continue
+		}
+		titles := make([]string, len(grp.chunks))
+		for i, ch := range grp.chunks {
+			titles[i] = chunkPrimaryTitle(ch)
+		}
+		grp.canonicalTitle = canonicalChapterTitle(titles)
+	}
+	return groups
+}
+
+// appendChunkGroups appends grouped chunks to mergedLines as Markdown and returns the
+// resulting lines plus the 1-based line span of each source file.
+func appendChunkGroups(mergedLines []string, groups []chunkGroup) ([]string, []fileSpan) {
+	var newSpans []fileSpan
+	for _, grp := range groups {
+		if len(grp.chunks) == 1 {
+			ch := grp.chunks[0]
+			if len(mergedLines) > 0 {
+				mergedLines = append(mergedLines, "")
+			}
+			startLine := len(mergedLines) + 1
+			body := ch.content
+			if !hasTopLevelHeading(body) {
+				body = fmt.Sprintf("# %s\n\n%s", ch.title, body)
+			}
+			chunkLines := strings.Split(body, "\n")
+			mergedLines = append(mergedLines, chunkLines...)
+			endLine := len(mergedLines)
+			newSpans = append(newSpans, fileSpan{fileName: ch.fileName, startLine: startLine, endLine: endLine})
+			continue
+		}
+
+		// Multiple files belong to the same chapter: emit one shared "# <canonicalTitle>" header
+		// and append each file's sections contiguously underneath it.
+		if len(mergedLines) > 0 {
+			mergedLines = append(mergedLines, "")
+		}
+		chapterTitle := grp.canonicalTitle
+		if chapterTitle == "" {
+			chapterTitle = chunkPrimaryTitle(grp.chunks[0])
+		}
+		mergedLines = append(mergedLines, "# "+chapterTitle)
+
+		for _, ch := range grp.chunks {
+			mergedLines = append(mergedLines, "")
+			partStart := len(mergedLines) + 1
+			partBody := stripFirstTopLevelHeading(ch.content)
+			if !hasSecondLevelHeading(partBody) {
+				subTitle := strings.TrimSpace(ch.title)
+				if _, firstH := countTopLevelHeadings(ch.content); firstH != "" {
+					subTitle = firstH
+				}
+				if subTitle != "" && !strings.EqualFold(subTitle, chapterTitle) {
+					partBody = fmt.Sprintf("## %s\n\n%s", subTitle, partBody)
+				}
+			}
+			partLines := strings.Split(partBody, "\n")
+			mergedLines = append(mergedLines, partLines...)
+			partEnd := len(mergedLines)
+			newSpans = append(newSpans, fileSpan{fileName: ch.fileName, startLine: partStart, endLine: partEnd})
+		}
+	}
+	return mergedLines, newSpans
+}
+
 // Pipeline executes multi-format document imports, merging, slicing, and SQLite node creation.
 type Pipeline struct {
 	Store       *store.Store
@@ -163,11 +289,6 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 		}
 	}
 
-	type parsedChunk struct {
-		fileName string
-		title    string
-		content  string
-	}
 	var (
 		emitMu        sync.Mutex
 		logLines      []string
@@ -347,116 +468,16 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 	if existingSource != "" {
 		mergedLines = strings.Split(existingSource, "\n")
 	}
-
-	type fileSpan struct {
-		fileName  string
-		startLine int
-		endLine   int
-	}
-	var newSpans []fileSpan
 	newContentStartLine := len(mergedLines) + 1
 
-	// Group single-chapter chunks sharing the same chapter merge key (preserving first-seen order).
-	type chunkGroup struct {
-		key            string
-		canonicalTitle string
-		chunks         []parsedChunk
-	}
-	var groups []chunkGroup
-	groupIdxByKey := make(map[string]int)
-	for _, ch := range parsedChunks {
-		topCount, firstHeading := countTopLevelHeadings(ch.content)
-		if topCount > 1 {
-			// Multi-chapter file (e.g. full textbook): keep intact without merging into another group.
-			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}})
-			continue
-		}
-		primaryTitle := firstHeading
-		if primaryTitle == "" {
-			primaryTitle = ch.title
-		}
-		key := chapterMergeKey(primaryTitle)
-		if key != "" {
-			if gi, exists := groupIdxByKey[key]; exists {
-				groups[gi].chunks = append(groups[gi].chunks, ch)
-				continue
-			}
-			groupIdxByKey[key] = len(groups)
-			groups = append(groups, chunkGroup{
-				key:            key,
-				canonicalTitle: stripPartSuffix(primaryTitle),
-				chunks:         []parsedChunk{ch},
-			})
-		} else {
-			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}})
-		}
-	}
-
-	for _, grp := range groups {
-		if len(grp.chunks) == 1 {
-			ch := grp.chunks[0]
-			if len(mergedLines) > 0 {
-				mergedLines = append(mergedLines, "")
-			}
-			startLine := len(mergedLines) + 1
-			body := ch.content
-			if !hasTopLevelHeading(body) {
-				body = fmt.Sprintf("# %s\n\n%s", ch.title, body)
-			}
-			chunkLines := strings.Split(body, "\n")
-			mergedLines = append(mergedLines, chunkLines...)
-			endLine := len(mergedLines)
-			newSpans = append(newSpans, fileSpan{
-				fileName:  ch.fileName,
-				startLine: startLine,
-				endLine:   endLine,
-			})
-			for i := range fileStatuses {
-				if fileStatuses[i].FileName == ch.fileName && !fileStatuses[i].Fallback {
-					fileStatuses[i].StartLine = startLine
-					fileStatuses[i].EndLine = endLine
-				}
-			}
-			continue
-		}
-
-		// Multiple files belong to the same chapter: emit one shared "# <canonicalTitle>" header
-		// and append each file's sections contiguously underneath it.
-		if len(mergedLines) > 0 {
-			mergedLines = append(mergedLines, "")
-		}
-		chapterTitle := grp.canonicalTitle
-		if chapterTitle == "" {
-			chapterTitle = grp.chunks[0].title
-		}
-		mergedLines = append(mergedLines, "# "+chapterTitle)
-
-		for _, ch := range grp.chunks {
-			mergedLines = append(mergedLines, "")
-			partStart := len(mergedLines) + 1
-			partBody := stripFirstTopLevelHeading(ch.content)
-			if !hasSecondLevelHeading(partBody) {
-				subTitle := strings.TrimSpace(ch.title)
-				if _, firstH := countTopLevelHeadings(ch.content); firstH != "" {
-					subTitle = firstH
-				}
-				if subTitle != "" && !strings.EqualFold(subTitle, chapterTitle) {
-					partBody = fmt.Sprintf("## %s\n\n%s", subTitle, partBody)
-				}
-			}
-			partLines := strings.Split(partBody, "\n")
-			mergedLines = append(mergedLines, partLines...)
-			partEnd := len(mergedLines)
-			newSpans = append(newSpans, fileSpan{
-				fileName:  ch.fileName,
-				startLine: partStart,
-				endLine:   partEnd,
-			})
-			for i := range fileStatuses {
-				if fileStatuses[i].FileName == ch.fileName && !fileStatuses[i].Fallback {
-					fileStatuses[i].StartLine = partStart
-					fileStatuses[i].EndLine = partEnd
-				}
+	groups := groupParsedChunks(parsedChunks)
+	var newSpans []fileSpan
+	mergedLines, newSpans = appendChunkGroups(mergedLines, groups)
+	for _, sp := range newSpans {
+		for i := range fileStatuses {
+			if fileStatuses[i].FileName == sp.fileName && !fileStatuses[i].Fallback {
+				fileStatuses[i].StartLine = sp.startLine
+				fileStatuses[i].EndLine = sp.endLine
 			}
 		}
 	}
@@ -950,19 +971,50 @@ func hasTopLevelHeading(md string) bool {
 	return false
 }
 
+type outlineHeadingHit struct {
+	level int
+	title string
+	line  int // 1-based global line
+	idx   int // 0-based index within lines
+}
+
+func headingHasMeaningfulBody(lines []string, startIdx, endIdx int) bool {
+	for i := startIdx + 1; i <= endIdx && i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || t == "---" || t == "***" || t == "___" {
+			continue
+		}
+		if isPageNumberLine(t) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func isPageNumberLine(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // extractChaptersWithLines parses # chapters and ## sections from lines (starting at baseLine, 1-based)
 // while ignoring headings inside fenced code blocks, returning exact 1-based StartLine and EndLine.
+// Repeated page-header headings and table-of-contents stubs are collapsed so each logical section
+// appears once.
 func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(int) string) []OutlineEntry {
 	if len(lines) == 0 {
 		return nil
 	}
+	lastGlobalLine := baseLine + len(lines) - 1
 
-	type headingHit struct {
-		level int
-		title string
-		line  int // 1-based global line in source.md
-	}
-	var hits []headingHit
+	var hits []outlineHeadingHit
 	inFence := false
 	for i, raw := range lines {
 		trimmed := strings.TrimSpace(raw)
@@ -973,22 +1025,23 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 		if inFence {
 			continue
 		}
-		if strings.HasPrefix(trimmed, "# ") {
-			hits = append(hits, headingHit{
-				level: 1,
-				title: strings.TrimSpace(strings.TrimPrefix(trimmed, "# ")),
-				line:  baseLine + i,
-			})
-		} else if strings.HasPrefix(trimmed, "## ") {
-			hits = append(hits, headingHit{
-				level: 2,
-				title: strings.TrimSpace(strings.TrimPrefix(trimmed, "## ")),
-				line:  baseLine + i,
-			})
+		var lvl int
+		var title string
+		switch {
+		case strings.HasPrefix(trimmed, "# "):
+			lvl = 1
+			title = strings.TrimSpace(strings.TrimPrefix(trimmed, "# "))
+		case strings.HasPrefix(trimmed, "## "):
+			lvl = 2
+			title = strings.TrimSpace(strings.TrimPrefix(trimmed, "## "))
+		default:
+			continue
 		}
+		if IsNoiseHeadingTitle(title) {
+			continue
+		}
+		hits = append(hits, outlineHeadingHit{level: lvl, title: title, line: baseLine + i, idx: i})
 	}
-
-	lastGlobalLine := baseLine + len(lines) - 1
 	if len(hits) == 0 {
 		return []OutlineEntry{{
 			Title:      "导入内容",
@@ -999,51 +1052,129 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 		}}
 	}
 
-	var chapters []OutlineEntry
-	for idx, h := range hits {
+	// Drop section headings with no body content before the next heading (table-of-contents stubs).
+	filtered := make([]outlineHeadingHit, 0, len(hits))
+	for i, h := range hits {
+		nextIdx := len(lines)
+		if i+1 < len(hits) {
+			nextIdx = hits[i+1].idx
+		}
+		if h.level == 2 && !headingHasMeaningfulBody(lines, h.idx, nextIdx-1) {
+			continue
+		}
+		filtered = append(filtered, h)
+	}
+	if len(filtered) == 0 {
+		filtered = hits
+	}
+
+	type sectionDraft struct {
+		title string
+		key   string
+		start int
+	}
+	type chapterDraft struct {
+		title    string
+		key      string
+		start    int
+		sections []*sectionDraft
+	}
+	var chapters []*chapterDraft
+	var current *chapterDraft
+	for _, h := range filtered {
 		if h.level == 1 {
-			endLine := lastGlobalLine
-			for j := idx + 1; j < len(hits); j++ {
-				if hits[j].level == 1 {
-					endLine = trimTrailingBlankLine(lines, baseLine, hits[j].line-1)
-					break
+			key := chapterMergeKey(h.title)
+			if current != nil && key != "" && current.key == key {
+				// Repeated chapter heading (split file / page header): merge into current chapter.
+				continue
+			}
+			ch := &chapterDraft{title: h.title, key: key, start: h.line}
+			chapters = append(chapters, ch)
+			current = ch
+			continue
+		}
+		if current == nil {
+			current = &chapterDraft{title: "导入章节", start: baseLine}
+			chapters = append(chapters, current)
+		}
+		key := SectionMergeKey(h.title)
+		if n := len(current.sections); n > 0 && key != "" && current.sections[n-1].key == key {
+			// Consecutive repeated section heading (e.g. PDF page header): extend previous section.
+			continue
+		}
+		current.sections = append(current.sections, &sectionDraft{title: h.title, key: key, start: h.line})
+	}
+
+	out := make([]OutlineEntry, 0, len(chapters))
+	for ci, ch := range chapters {
+		chEnd := lastGlobalLine
+		if ci+1 < len(chapters) {
+			chEnd = trimTrailingBlankLine(lines, baseLine, chapters[ci+1].start-1)
+		}
+		chEnd = trimTrailingBlankLine(lines, baseLine, chEnd)
+		if chEnd < ch.start {
+			chEnd = ch.start
+		}
+
+		// Compute raw spans so duplicate section keys can keep the most substantial occurrence
+		// (e.g. the real section instead of a stray table-of-contents entry).
+		spans := make([]struct{ start, end int }, len(ch.sections))
+		for si, sec := range ch.sections {
+			end := chEnd
+			if si+1 < len(ch.sections) {
+				end = trimTrailingBlankLine(lines, baseLine, ch.sections[si+1].start-1)
+			}
+			if end < sec.start {
+				end = sec.start
+			}
+			spans[si] = struct{ start, end int }{sec.start, end}
+		}
+		bestByKey := make(map[string]int, len(ch.sections))
+		for si, sec := range ch.sections {
+			if sec.key == "" {
+				continue
+			}
+			prev, ok := bestByKey[sec.key]
+			if !ok || spans[si].end-spans[si].start > spans[prev].end-spans[prev].start {
+				bestByKey[sec.key] = si
+			}
+		}
+		kept := make([]*sectionDraft, 0, len(ch.sections))
+		for si, sec := range ch.sections {
+			if sec.key != "" {
+				if best, ok := bestByKey[sec.key]; ok && best != si {
+					continue
 				}
 			}
-			chapters = append(chapters, OutlineEntry{
-				Title:      h.title,
-				Kind:       model.NodeKindChapter,
-				SourceFile: sourceForLine(h.line),
-				StartLine:  h.line,
-				EndLine:    endLine,
-			})
-		} else if h.level == 2 {
-			if len(chapters) == 0 {
-				chapters = append(chapters, OutlineEntry{
-					Title:      "导入章节",
-					Kind:       model.NodeKindChapter,
-					SourceFile: sourceForLine(baseLine),
-					StartLine:  baseLine,
-					EndLine:    lastGlobalLine,
-				})
+			kept = append(kept, sec)
+		}
+
+		entry := OutlineEntry{
+			Title:      ch.title,
+			Kind:       model.NodeKindChapter,
+			SourceFile: sourceForLine(ch.start),
+			StartLine:  ch.start,
+			EndLine:    chEnd,
+		}
+		for ki, sec := range kept {
+			secEnd := chEnd
+			if ki+1 < len(kept) {
+				secEnd = trimTrailingBlankLine(lines, baseLine, kept[ki+1].start-1)
 			}
-			curCh := &chapters[len(chapters)-1]
-			endLine := curCh.EndLine
-			for j := idx + 1; j < len(hits); j++ {
-				if hits[j].level <= 2 {
-					endLine = trimTrailingBlankLine(lines, baseLine, hits[j].line-1)
-					break
-				}
+			if secEnd < sec.start {
+				secEnd = sec.start
 			}
-			curCh.Sections = append(curCh.Sections, OutlineEntry{
-				Title:      h.title,
+			entry.Sections = append(entry.Sections, OutlineEntry{
+				Title:      sec.title,
 				Kind:       model.NodeKindSection,
-				SourceFile: sourceForLine(h.line),
-				StartLine:  h.line,
-				EndLine:    endLine,
+				SourceFile: sourceForLine(sec.start),
+				StartLine:  sec.start,
+				EndLine:    secEnd,
 			})
 		}
+		out = append(out, entry)
 	}
-	return chapters
+	return out
 }
 
 func trimTrailingBlankLine(lines []string, baseLine, globalEnd int) int {

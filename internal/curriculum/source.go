@@ -290,7 +290,8 @@ type SkeletonHeading struct {
 
 // ExtractHeadingSkeleton scans source.md and extracts a compact heading skeleton with 1-based
 // line numbers and short head/tail excerpts of each block so long documents can be planned
-// without exceeding model context limits.
+// without exceeding model context limits. Repeated page-header headings and table-of-contents
+// stubs are collapsed so the skeleton reflects logical chapters and sections.
 func ExtractHeadingSkeleton(sourceMD string) ([]SkeletonHeading, int) {
 	normalized := normalizeLineEndings(sourceMD)
 	if strings.TrimSpace(normalized) == "" {
@@ -299,11 +300,16 @@ func ExtractHeadingSkeleton(sourceMD string) ([]SkeletonHeading, int) {
 	lines := strings.Split(normalized, "\n")
 	totalLines := len(lines)
 
-	var headings []SkeletonHeading
+	type rawHeading struct {
+		level int
+		title string
+		idx   int // 0-based line index
+	}
+	var raw []rawHeading
 	inCode := false
-	for i, raw := range lines {
-		trimmed := strings.TrimSpace(raw)
-		if strings.HasPrefix(trimmed, "```") {
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			inCode = !inCode
 			continue
 		}
@@ -314,15 +320,14 @@ func ExtractHeadingSkeleton(sourceMD string) ([]SkeletonHeading, int) {
 		if !ok || lvl > 3 {
 			continue
 		}
-		headings = append(headings, SkeletonHeading{
-			Level:     lvl,
-			Title:     title,
-			StartLine: i + 1,
-		})
+		if importer.IsNoiseHeadingTitle(title) {
+			continue
+		}
+		raw = append(raw, rawHeading{level: lvl, title: title, idx: i})
 	}
 
 	// If no headings exist, synthesize a single skeleton block covering the entire document.
-	if len(headings) == 0 {
+	if len(raw) == 0 {
 		head, tail := extractHeadTail(lines, 0, totalLines-1)
 		return []SkeletonHeading{{
 			Level:     1,
@@ -334,18 +339,84 @@ func ExtractHeadingSkeleton(sourceMD string) ([]SkeletonHeading, int) {
 		}}, totalLines
 	}
 
-	for i := range headings {
-		endLine := totalLines
-		if i+1 < len(headings) {
-			endLine = headings[i+1].StartLine - 1
+	// Drop sub-headings with no meaningful body before the next heading (TOC stubs).
+	filtered := make([]rawHeading, 0, len(raw))
+	for i, h := range raw {
+		if h.level >= 2 {
+			nextIdx := len(lines)
+			if i+1 < len(raw) {
+				nextIdx = raw[i+1].idx
+			}
+			if !skeletonHeadingHasBody(lines, h.idx, nextIdx-1) {
+				continue
+			}
 		}
-		if endLine < headings[i].StartLine {
-			endLine = headings[i].StartLine
-		}
-		headings[i].EndLine = endLine
-		headings[i].HeadText, headings[i].TailText = extractHeadTail(lines, headings[i].StartLine-1, endLine-1)
+		filtered = append(filtered, h)
 	}
-	return headings, totalLines
+	if len(filtered) == 0 {
+		filtered = raw
+	}
+
+	// Collapse consecutive repeated headings (e.g. PDF page headers).
+	var merged []rawHeading
+	for _, h := range filtered {
+		if len(merged) > 0 {
+			last := merged[len(merged)-1]
+			if last.level == h.level && skeletonHeadingKey(last.level, last.title) == skeletonHeadingKey(h.level, h.title) {
+				continue
+			}
+		}
+		merged = append(merged, h)
+	}
+
+	out := make([]SkeletonHeading, 0, len(merged))
+	for i, h := range merged {
+		endLine := totalLines
+		if i+1 < len(merged) {
+			endLine = merged[i+1].idx
+		}
+		if endLine < h.idx+1 {
+			endLine = h.idx + 1
+		}
+		head, tail := extractHeadTail(lines, h.idx, endLine-1)
+		out = append(out, SkeletonHeading{
+			Level:     h.level,
+			Title:     h.title,
+			StartLine: h.idx + 1,
+			EndLine:   endLine,
+			HeadText:  head,
+			TailText:  tail,
+		})
+	}
+	return out, totalLines
+}
+
+func skeletonHeadingKey(level int, title string) string {
+	if level == 1 {
+		return importer.ChapterMergeKey(title)
+	}
+	return importer.SectionMergeKey(title)
+}
+
+func skeletonHeadingHasBody(lines []string, startIdx, endIdx int) bool {
+	for i := startIdx + 1; i <= endIdx && i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || t == "---" || t == "***" || t == "___" {
+			continue
+		}
+		allDigits := true
+		for _, r := range t {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func extractHeadTail(lines []string, startIdx, endIdx int) (string, string) {

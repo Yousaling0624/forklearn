@@ -130,7 +130,9 @@ func (p *Planner) PlanCourseOutline(ctx context.Context, courseID string) (*Plan
 	if len(planned.Chapters) == 0 {
 		planned = buildDeterministicOutline(course.Title, skeleton, totalLines)
 	}
+	mergePlannedChapters(&planned)
 	normalizePlannedOutline(&planned, course.Title, totalLines)
+	dedupePlannedSections(&planned)
 
 	// Materialize root -> chapter -> section nodes.
 	nodes := materializePlannedNodes(course.ID, planned, sourceMD)
@@ -247,8 +249,19 @@ func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, t
 	}
 
 	var current *PlannedChapter
+	var currentKey string
+	var chapterTitles [][]string
 	for _, h := range skeleton {
-		if h.Level <= 1 || current == nil {
+		if h.Level <= 1 {
+			key := importer.ChapterMergeKey(h.Title)
+			if current != nil && key != "" && currentKey == key {
+				// Split files / repeated chapter headings merge into one chapter.
+				chapterTitles[len(chapterTitles)-1] = append(chapterTitles[len(chapterTitles)-1], h.Title)
+				if h.EndLine > current.EndLine {
+					current.EndLine = h.EndLine
+				}
+				continue
+			}
 			ch := PlannedChapter{
 				Title:      h.Title,
 				Summary:    h.HeadText,
@@ -258,6 +271,21 @@ func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, t
 			}
 			out.Chapters = append(out.Chapters, ch)
 			current = &out.Chapters[len(out.Chapters)-1]
+			currentKey = key
+			chapterTitles = append(chapterTitles, []string{h.Title})
+			continue
+		}
+		if current == nil {
+			continue
+		}
+		key := importer.SectionMergeKey(h.Title)
+		if n := len(current.Sections); n > 0 && key != "" && importer.SectionMergeKey(current.Sections[n-1].Title) == key {
+			if h.EndLine > current.Sections[n-1].EndLine {
+				current.Sections[n-1].EndLine = h.EndLine
+			}
+			if h.EndLine > current.EndLine {
+				current.EndLine = h.EndLine
+			}
 			continue
 		}
 		sec := PlannedSection{
@@ -273,6 +301,12 @@ func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, t
 		}
 	}
 
+	for i := range out.Chapters {
+		if len(chapterTitles[i]) > 1 {
+			out.Chapters[i].Title = importer.CanonicalChapterTitle(chapterTitles[i])
+		}
+	}
+
 	if len(out.Chapters) == 0 {
 		out.Chapters = []PlannedChapter{{
 			Title:      courseTitle,
@@ -283,6 +317,92 @@ func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, t
 		}}
 	}
 	return out
+}
+
+// mergePlannedChapters merges adjacent chapters that share the same chapter merge key
+// (e.g. AI returned separate "第3章 ..." chapters for split source files).
+func mergePlannedChapters(out *PlannedOutline) {
+	if out == nil || len(out.Chapters) < 2 {
+		return
+	}
+	var merged []PlannedChapter
+	var titleGroups [][]string
+	for _, ch := range out.Chapters {
+		key := importer.ChapterMergeKey(ch.Title)
+		if len(merged) > 0 && key != "" && importer.ChapterMergeKey(merged[len(merged)-1].Title) == key {
+			last := &merged[len(merged)-1]
+			last.Sections = append(last.Sections, ch.Sections...)
+			if ch.StartLine > 0 && (last.StartLine == 0 || ch.StartLine < last.StartLine) {
+				last.StartLine = ch.StartLine
+			}
+			if ch.EndLine > last.EndLine {
+				last.EndLine = ch.EndLine
+			}
+			if strings.TrimSpace(last.Summary) == "" {
+				last.Summary = ch.Summary
+			}
+			if len(last.Objectives) == 0 {
+				last.Objectives = ch.Objectives
+			}
+			titleGroups[len(titleGroups)-1] = append(titleGroups[len(titleGroups)-1], ch.Title)
+			continue
+		}
+		merged = append(merged, ch)
+		titleGroups = append(titleGroups, []string{ch.Title})
+	}
+	for i := range merged {
+		if len(titleGroups[i]) > 1 {
+			merged[i].Title = importer.CanonicalChapterTitle(titleGroups[i])
+		}
+	}
+	out.Chapters = merged
+}
+
+// dedupePlannedSections collapses consecutive repeated sections and removes duplicate
+// section keys within a chapter (keeping the occurrence with the widest source span).
+func dedupePlannedSections(out *PlannedOutline) {
+	if out == nil {
+		return
+	}
+	for ci := range out.Chapters {
+		ch := &out.Chapters[ci]
+		if len(ch.Sections) == 0 {
+			continue
+		}
+		var merged []PlannedSection
+		for _, sec := range ch.Sections {
+			key := importer.SectionMergeKey(sec.Title)
+			if n := len(merged); n > 0 && key != "" && importer.SectionMergeKey(merged[n-1].Title) == key {
+				if sec.EndLine > merged[n-1].EndLine {
+					merged[n-1].EndLine = sec.EndLine
+				}
+				continue
+			}
+			merged = append(merged, sec)
+		}
+		bestByKey := make(map[string]int, len(merged))
+		for i, sec := range merged {
+			key := importer.SectionMergeKey(sec.Title)
+			if key == "" {
+				continue
+			}
+			prev, ok := bestByKey[key]
+			if !ok || merged[i].EndLine-merged[i].StartLine > merged[prev].EndLine-merged[prev].StartLine {
+				bestByKey[key] = i
+			}
+		}
+		kept := make([]PlannedSection, 0, len(merged))
+		for i, sec := range merged {
+			key := importer.SectionMergeKey(sec.Title)
+			if key != "" {
+				if best, ok := bestByKey[key]; ok && best != i {
+					continue
+				}
+			}
+			kept = append(kept, sec)
+		}
+		ch.Sections = kept
+	}
 }
 
 func normalizePlannedOutline(out *PlannedOutline, fallbackTitle string, totalLines int) {

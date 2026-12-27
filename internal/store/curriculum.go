@@ -168,3 +168,108 @@ func (s *Store) ReplaceCourseOutlineNodes(ctx context.Context, courseID string, 
 	}
 	return nil
 }
+
+// UpsertCourseOutlineNodes transactionally deletes obsolete trunk nodes (by ID), then
+// inserts or updates the provided chapter/section/fallback nodes, and marks the course
+// outline ready. Updating reused node IDs in place preserves attached forks and exercises.
+func (s *Store) UpsertCourseOutlineNodes(ctx context.Context, courseID string, nodes []model.Node, deleteNodeIDs []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin upsert outline: %w", err)
+	}
+
+	for _, id := range deleteNodeIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE course_id = ? AND id = ?`, courseID, id); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("delete obsolete outline node %q: %w", id, err)
+		}
+	}
+
+	now := time.Now().Unix()
+	for _, n := range nodes {
+		if n.CourseID == "" {
+			n.CourseID = courseID
+		}
+		if n.CreatedAt == 0 {
+			n.CreatedAt = now
+		}
+		if n.UpdatedAt == 0 {
+			n.UpdatedAt = now
+		}
+		if n.ObjectivesJSON == "" {
+			n.ObjectivesJSON = "[]"
+		}
+		if n.GenStatus == "" {
+			n.GenStatus = model.GenStatusIdle
+		}
+		if n.LearnStatus == "" {
+			n.LearnStatus = model.LearnStatusTodo
+		}
+		if n.OriginType == "" {
+			n.OriginType = "node"
+		}
+		if n.QuoteAnchorJSON == "" {
+			n.QuoteAnchorJSON = "{}"
+		}
+		fallbackInt := 0
+		if n.IsFallbackNode {
+			fallbackInt = 1
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE nodes
+			SET parent_id = ?, trunk_ancestor_id = ?, kind = ?, order_index = ?,
+			    title = ?, summary = ?, objectives_json = ?, source_file = ?,
+			    source_start_line = ?, source_end_line = ?, content_md = ?,
+			    is_fallback_node = ?, gen_status = ?, gen_error = ?, learn_status = ?,
+			    updated_at = ?
+			WHERE id = ? AND course_id = ?
+		`,
+			nullableString(n.ParentID), nullableString(n.TrunkAncestorID),
+			string(n.Kind), n.OrderIndex, n.Title, n.Summary, n.ObjectivesJSON, n.SourceFile,
+			n.SourceStartLine, n.SourceEndLine, n.ContentMD,
+			fallbackInt, string(n.GenStatus), n.GenError, string(n.LearnStatus),
+			n.UpdatedAt, n.ID, courseID,
+		)
+		if err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("update outline node %q: %w", n.Title, err)
+		}
+		if affected, _ := res.RowsAffected(); affected > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO nodes(
+				id, course_id, parent_id, trunk_ancestor_id,
+				kind, order_index, title, summary, objectives_json,
+				source_file, source_start_line, source_end_line, content_md,
+				is_fallback_node, gen_status, gen_error, learn_status,
+				origin_type, origin_ref_id, quote_text, quote_anchor_json,
+				pi_session_file, pi_entry_id, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			n.ID, n.CourseID, nullableString(n.ParentID), nullableString(n.TrunkAncestorID),
+			string(n.Kind), n.OrderIndex, n.Title, n.Summary, n.ObjectivesJSON,
+			n.SourceFile, n.SourceStartLine, n.SourceEndLine, n.ContentMD,
+			fallbackInt, string(n.GenStatus), n.GenError, string(n.LearnStatus),
+			n.OriginType, n.OriginRefID, n.QuoteText, n.QuoteAnchorJSON,
+			n.PiSessionFile, n.PiEntryID, n.CreatedAt, n.UpdatedAt,
+		); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("insert outline node %q: %w", n.Title, err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE courses SET outline_status = 'ready', updated_at = ? WHERE id = ?
+	`, now, courseID); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("update course outline status: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit upsert outline: %w", err)
+	}
+	return nil
+}

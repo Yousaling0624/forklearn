@@ -483,3 +483,53 @@ func TestTwoStageOutlinePlannerAndStartupRecovery(t *testing.T) {
 		t.Fatalf("expected materials/outline.json written: %v", err)
 	}
 }
+
+func TestPlannerDeterministicMergesDuplicateChaptersAndSections(t *testing.T) {
+	sourceMD := strings.Join([]string{
+		"# 第3章 语法分析1-文法",
+		"## 3.1 文法与形式语言",
+		"内容 A。",
+		"## 3.1 文法与形式语言",
+		"重复页眉内容 B。",
+		"# 第3章 语法分析2-概论与常用集合",
+		"## 3.2 语法分析方法概述",
+		"内容 C。",
+		"# 第5章 语义分析1-属性文法和语法制导翻译",
+		"## 5.1 属性文法",
+		"内容 D。",
+		"# 第5章 语义分析2-语义分析和中间代码产生",
+		"## 5.2 语法制导翻译",
+		"内容 E。",
+	}, "\n")
+	st, c := setupTestCourse(t, sourceMD)
+	ctx := context.Background()
+
+	planner := curriculum.NewPlanner(st, func() ai.Engine { return nil })
+	res, err := planner.PlanCourseOutline(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("PlanCourseOutline: %v", err)
+	}
+	if res.UsedAI {
+		t.Fatal("expected deterministic outline")
+	}
+	if len(res.Outline.Chapters) != 2 {
+		t.Fatalf("expected 2 merged chapters, got %d: %+v", len(res.Outline.Chapters), res.Outline.Chapters)
+	}
+	ch3 := res.Outline.Chapters[0]
+	if ch3.Title != "第3章 语法分析" {
+		t.Fatalf("expected merged chapter title %q, got %q", "第3章 语法分析", ch3.Title)
+	}
+	if len(ch3.Sections) != 2 || ch3.Sections[0].Title != "3.1 文法与形式语言" || ch3.Sections[1].Title != "3.2 语法分析方法概述" {
+		t.Fatalf("unexpected 第3章 sections: %+v", ch3.Sections)
+	}
+	ch5 := res.Outline.Chapters[1]
+	if ch5.Title != "第5章 语义分析" {
+		t.Fatalf("expected merged chapter title %q, got %q", "第5章 语义分析", ch5.Title)
+	}
+	if len(ch5.Sections) != 2 {
+		t.Fatalf("expected 2 sections under 第5章, got %d: %+v", len(ch5.Sections), ch5.Sections)
+	}
+	if len(res.TargetNodeIDs) != 4 {
+		t.Fatalf("expected 4 section lecture targets, got %d", len(res.TargetNodeIDs))
+	}
+}
