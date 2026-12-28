@@ -62,6 +62,7 @@ func (a *App) SelectNode(nodeID string) {
 		a.CancelForkStream()
 		a.CancelQuickAskStream()
 		a.ClearSelection()
+		a.CloseAnswerBubble()
 		a.HighlightedAnchor.Set(model.QuickAsk{})
 		// Node-specific status hints from the previous node no longer apply.
 		a.StatusMessage.Set("")

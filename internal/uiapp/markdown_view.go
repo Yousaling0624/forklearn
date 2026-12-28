@@ -1,6 +1,7 @@
 package uiapp
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,18 +17,6 @@ import (
 )
 
 var (
-	selectionFloatBarStyle = s.Of(
-		s.Width(s.Fill),
-		s.PaddingX(16),
-		s.PaddingY(8),
-		s.Gap(8),
-		s.Align(s.Center),
-		s.Radius(8),
-		s.Background(macElevatedBg),
-		s.BorderWidth(1),
-		s.BorderColor(macSeparator),
-		s.Shadow(floatingHUDShadow),
-	)
 	anchorHighlightBannerStyle = s.Of(
 		s.Width(s.Fill),
 		s.PaddingX(16),
@@ -59,6 +48,7 @@ func (a *App) initMarkdownOptions() {
 		StrongWeight:        s.Semibold,
 		LinkWeight:          s.Medium,
 		Code:                macTextPrimary,
+		Mark:                s.LightDark(s.Hex("#FEF08A99"), s.Hex("#CA8A0448")),
 		CodeBackground:      macControlBg,
 		BlockSpacing:        0.9,
 		ItemSpacing:         0.35,
@@ -98,6 +88,33 @@ func (a *App) initMarkdownOptions() {
 				markdown.DefaultCodeBlock(b)
 			},
 			LoadImage: a.loadCourseImage,
+			LinkColor: func(dest string) (markdown.Color, bool) {
+				if id, ok := quickAskIDFromURL(dest); ok {
+					if a.AnswerBubbleOpen.Get() && a.AnswerBubbleQAID.Get() == id {
+						return macAccent, true
+					}
+					return macTextPrimary, true
+				}
+				return s.Color{}, false
+			},
+			Preview: func(dest string) func(tip ui.Element) {
+				id, ok := quickAskIDFromURL(dest)
+				if !ok {
+					return nil
+				}
+				return func(tip ui.Element) {
+					a.fillQuickAskPreview(tip, id)
+				}
+			},
+			OnLink: func(url string) {
+				if id, ok := quickAskIDFromURL(url); ok {
+					a.OpenAnswerBubble(id)
+					return
+				}
+				if ui.SafeToOpen(url) {
+					ui.Current().OpenURL(url)
+				}
+			},
 			Menu: func(m *ui.Menu, selection string) {
 				sel := strings.TrimSpace(selection)
 				if sel == "" {
@@ -106,7 +123,7 @@ func (a *App) initMarkdownOptions() {
 				m.Separator()
 				m.Item("快速提问").OnClick(func() {
 					a.captureQuickSelection("lesson", a.ActiveNodeID.Peek(), sel)
-					a.StartQuickAskFromSelection()
+					a.OpenSelectionBubbleAsk()
 				})
 				m.Item("转为分支").OnClick(func() {
 					a.captureQuickSelection("lesson", a.ActiveNodeID.Peek(), sel)
@@ -172,6 +189,9 @@ func (a *App) renderSelectableMarkdown(
 	doneFn func() bool,
 ) {
 	doc := ui.Column().Style(s.Width(s.Fill)).Selectable()
+	doc.OnPointer(func(ev ui.PointerEvent) {
+		a.recordPointer(ev.Window.X, ev.Window.Y)
+	})
 
 	doc.ContextMenu(func(m *ui.Menu) {
 		m.EditItems()
@@ -186,7 +206,7 @@ func (a *App) renderSelectableMarkdown(
 		m.Separator()
 		m.Item("快速提问").OnClick(func() {
 			a.ApplySelection(targetType, targetIDFn(), anchor)
-			a.StartQuickAskFromSelection()
+			a.OpenSelectionBubbleAsk()
 		})
 		m.Item("转为分支").OnClick(func() {
 			a.ApplySelection(targetType, targetIDFn(), anchor)
@@ -194,8 +214,37 @@ func (a *App) renderSelectableMarkdown(
 		})
 	})
 
+	displayContent := func() string {
+		raw := contentFn()
+		if doneFn == nil || !doneFn() {
+			return raw
+		}
+		qas := a.QuickAsks.Get()
+		if len(qas) == 0 {
+			return raw
+		}
+		tid := targetIDFn()
+		filtered := make([]model.QuickAsk, 0, len(qas))
+		for _, qa := range qas {
+			if targetType == "message" {
+				if normalizedQuickAskTargetType(qa.TargetType) == "message" && qa.TargetID == tid {
+					filtered = append(filtered, qa)
+				}
+				continue
+			}
+			if normalizedQuickAskTargetType(qa.TargetType) == "lesson" &&
+				(strings.TrimSpace(qa.TargetID) == "" || qa.TargetID == tid) {
+				filtered = append(filtered, qa)
+			}
+		}
+		if len(filtered) == 0 {
+			return raw
+		}
+		return AnnotateQuickAsksInMarkdown(raw, filtered)
+	}
+
 	doc.Children(func() {
-		markdown.Stream(contentFn, doneFn, &a.mdSharedOpts)
+		markdown.Stream(displayContent, doneFn, &a.mdSharedOpts)
 	})
 
 	ui.Effect(func() {
@@ -211,36 +260,39 @@ func (a *App) renderSelectableMarkdown(
 	})
 }
 
-// renderSelectionFloatingBar displays the floating selection action bar when text is selected
-// in the lesson reader or a Fork assistant message.
-func (a *App) renderSelectionFloatingBar() {
-	ui.Show(func() bool {
-		return strings.TrimSpace(a.SelectedQuote.Get()) != ""
-	}, func() {
-		ui.Row().Style(selectionFloatBarStyle).Children(func() {
-			ui.Text(func() string {
-				q := truncateRunes(a.SelectedQuote.Get(), 36)
-				occ := a.SelectedOccurrence.Get()
-				if occ > 1 {
-					return "已划选：「" + q + "」 #" + itoa(occ)
-				}
-				return "已划选：「" + q + "」"
-			}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary), s.SingleLine(true), s.Grow(1))
+// quickAskIDFromURL parses quickask://<id> annotation links.
+func quickAskIDFromURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if !strings.HasPrefix(raw, "quickask://") {
+		return "", false
+	}
+	id := strings.TrimSpace(strings.TrimPrefix(raw, "quickask://"))
+	id = strings.TrimRight(id, "/")
+	if !isSafeQuickAskID(id) {
+		return "", false
+	}
+	return id, true
+}
 
-			primaryButton("快速提问").OnClick(func() {
-				a.StartQuickAskFromSelection()
-			})
-			ui.Button("转为分支").Style(treeActionBtnStyle).OnClick(func() {
-				a.StartForkFromSelection()
-			})
-			ui.Button("复制").Style(compactBtnStyle).OnClick(func() {
-				a.copyText(a.SelectedQuote.Peek())
-				a.StatusMessage.Set("已复制所选片段")
-			})
-			ui.Button("取消").Style(compactBtnStyle).OnClick(func() {
-				a.ClearSelection()
-			})
-		})
+// fillQuickAskPreview renders the hover tooltip for an annotated excerpt.
+func (a *App) fillQuickAskPreview(tip ui.Element, qaID string) {
+	qas := a.QuickAsks.Peek()
+	primary, group, ok := answerBubbleQAs(qas, qaID)
+	if !ok {
+		return
+	}
+	ui.Column().Style(s.Gap(3), s.MaxWidth(260)).Children(func() {
+		ui.Text("问："+truncateRunes(primary.Question, 48)).Style(
+			s.FontSize(12),
+			s.FontWeight(s.Medium),
+			s.TextColor(macTextPrimary),
+			s.LineHeight(1.4),
+		)
+		hint := "点击查看回答"
+		if len(group) > 1 {
+			hint = fmt.Sprintf("%d 条提问 · 点击查看回答", len(group))
+		}
+		ui.Text(hint).Style(s.FontSize(11), s.TextColor(macTextSecondary))
 	})
 }
 

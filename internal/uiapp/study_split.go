@@ -243,12 +243,13 @@ func (a *App) renderTrunkReaderPane() {
 	if a.LayoutNarrow.Peek() {
 		padX = 20
 	}
-	ui.Column().Style(readerPaneStyle, s.PaddingX(padX)).Children(func() {
+	pane := ui.Column().Style(readerPaneStyle, s.PaddingX(padX))
+	a.readerElement = pane
+	pane.Children(func() {
 		ui.Show(func() bool {
 			return a.ActiveNode.Get().ID != ""
 		}, func() {
 			ui.Column().Style(readerColumnStyle).Children(func() {
-				a.renderSelectionFloatingBar()
 				a.renderLocatedAnchorBanner()
 
 				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {

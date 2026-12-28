@@ -229,6 +229,8 @@ func MarkdownToPlainText(md string) string {
 	s = strings.ReplaceAll(s, "**", "")
 	s = strings.ReplaceAll(s, "__", "")
 	s = strings.ReplaceAll(s, "`", "")
+	s = strings.ReplaceAll(s, "<mark>", "")
+	s = strings.ReplaceAll(s, "</mark>", "")
 	return strings.TrimSpace(s)
 }
 
