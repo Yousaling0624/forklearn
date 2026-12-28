@@ -391,6 +391,9 @@ func (a *App) renderParserSettingsTabContent() {
 		})
 	})
 
+	// Section 2.5: Embedded Web server (start/stop, port, browser URL)
+	a.renderWebSettingsCard()
+
 	// Section 3: Advanced Custom Parser Command
 	ui.Column().Style(settingsCardStyle).Children(func() {
 		ui.Text(i18n.T("高级自定义解析命令（可选）")).Style(s.FontSize(13), s.FontWeight(s.Medium))

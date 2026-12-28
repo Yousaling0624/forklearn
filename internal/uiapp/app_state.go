@@ -31,6 +31,12 @@ type appCoreState struct {
 	LayoutNarrow    *ui.Signal[bool]
 	WindowMaximized *ui.Signal[bool]
 
+	WebServerRunning *ui.Signal[bool]
+	WebServerPort    *ui.Signal[string]
+	WebServerURL     *ui.Signal[string]
+	WebServerError   *ui.Signal[string]
+	WebPopoverOpen   *ui.Signal[bool]
+
 	ActiveCourse *ui.Memo[model.Course]
 	ActiveNode   *ui.Memo[model.Node]
 }
@@ -240,24 +246,29 @@ type appStateInit struct {
 
 func (a *App) initState(in appStateInit) {
 	a.appCoreState = appCoreState{
-		Courses:         ui.NewSignalFunc(in.courses, coursesEqual),
-		ActiveCourseID:  ui.NewSignal(in.activeCourseID),
-		Nodes:           ui.NewSignalFunc(in.nodes, nodesEqual),
-		ActiveNodeID:    ui.NewSignal(in.activeNodeID),
-		ViewMode:        ui.NewSignal(ViewModeTree),
-		SidebarWidth:    ui.NewSignal[float32](272),
-		DataDir:         ui.NewSignal(in.dataDir),
-		StatusMessage:   ui.NewSignal(""),
-		ErrorMessage:    ui.NewSignal(""),
-		ErrorDetailFor:  ui.NewSignal(""),
-		ErrorHint:       ui.NewSignal(""),
-		ErrorFiles:      ui.NewSignalFunc([]uiErrorFile(nil), nil),
-		ErrorRawLog:     ui.NewSignal(""),
-		ErrorDetailOpen: ui.NewSignal(false),
-		ErrorRawOpen:    ui.NewSignal(false),
-		FileDragOver:    ui.NewSignal(false),
-		LayoutNarrow:    ui.NewSignal(false),
-		WindowMaximized: ui.NewSignal(false),
+		Courses:          ui.NewSignalFunc(in.courses, coursesEqual),
+		ActiveCourseID:   ui.NewSignal(in.activeCourseID),
+		Nodes:            ui.NewSignalFunc(in.nodes, nodesEqual),
+		ActiveNodeID:     ui.NewSignal(in.activeNodeID),
+		ViewMode:         ui.NewSignal(ViewModeTree),
+		SidebarWidth:     ui.NewSignal[float32](272),
+		DataDir:          ui.NewSignal(in.dataDir),
+		StatusMessage:    ui.NewSignal(""),
+		ErrorMessage:     ui.NewSignal(""),
+		ErrorDetailFor:   ui.NewSignal(""),
+		ErrorHint:        ui.NewSignal(""),
+		ErrorFiles:       ui.NewSignalFunc([]uiErrorFile(nil), nil),
+		ErrorRawLog:      ui.NewSignal(""),
+		ErrorDetailOpen:  ui.NewSignal(false),
+		ErrorRawOpen:     ui.NewSignal(false),
+		FileDragOver:     ui.NewSignal(false),
+		LayoutNarrow:     ui.NewSignal(false),
+		WindowMaximized:  ui.NewSignal(false),
+		WebServerRunning: ui.NewSignal(false),
+		WebServerPort:    ui.NewSignal(defaultWebServerPort),
+		WebServerURL:     ui.NewSignal(""),
+		WebServerError:   ui.NewSignal(""),
+		WebPopoverOpen:   ui.NewSignal(false),
 	}
 	a.appModalState = appModalState{
 		ConfirmOpen:      ui.NewSignal(false),

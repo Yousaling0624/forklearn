@@ -19,6 +19,7 @@ import (
 	"forklearn/internal/model"
 	"forklearn/internal/runtimeenv"
 	"forklearn/internal/store"
+	"forklearn/internal/web"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -123,6 +124,9 @@ type App struct {
 	chromeMu       sync.RWMutex
 	windowControls WindowControls
 	windowHooksOff []func()
+
+	webServerMu sync.Mutex
+	webServer   *web.Server
 
 	searchSeq atomic.Uint64
 

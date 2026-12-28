@@ -1157,6 +1157,23 @@ func buildLecturePrompt(course model.Course, node model.Node, slice SourceSlice)
 	return b.String()
 }
 
+// BuildLectureChatRequest constructs the standard AI chat request used to generate
+// lecture notes for node from its source slice. Shared by the background queue and
+// the built-in Web server so both produce identical prompts.
+func BuildLectureChatRequest(course model.Course, node model.Node, slice SourceSlice, materialsDir string) ai.ChatRequest {
+	return ai.ChatRequest{
+		CourseID:        node.CourseID,
+		NodeID:          node.ID,
+		MaterialsDir:    materialsDir,
+		SystemPrompt:    lectureSystemPromptText(),
+		Prompt:          buildLecturePrompt(course, node, slice),
+		DisableFallback: true,
+		// The lecture prompt already embeds all textbook excerpts; disable CLI workspace tools so
+		// agents don't waste dozens of read/ls/grep round-trips exploring the course directory.
+		DisableTools: true,
+	}
+}
+
 func parseObjectives(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil

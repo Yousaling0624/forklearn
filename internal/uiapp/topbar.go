@@ -66,6 +66,12 @@ var (
 		btnTextStyle,
 		s.MaxWidth(210),
 	)
+	webMenuBtnStyle = s.Of(
+		btnTextStyle,
+		s.PaddingX(6),
+		s.FontSize(12),
+		s.MaxWidth(104),
+	)
 )
 
 func (a *App) renderTopBar() {
@@ -245,6 +251,28 @@ func (a *App) renderTopBar() {
 				a.OpenSettingsModalTab(2)
 			})
 		})
+
+		// Compact Web server control: shows "Web" when stopped, "● Web :8765" when running.
+		webBtn := ui.Button(func() string {
+			port := a.WebServerPort.Get()
+			if port == "" {
+				port = defaultWebServerPort
+			}
+			if a.WebServerRunning.Get() {
+				if a.LayoutNarrow.Get() {
+					return "● :" + port
+				}
+				return "● Web :" + port
+			}
+			return "Web"
+		}).Label(i18n.T("Web 端服务")).Style(
+			s.Of(webMenuBtnStyle, s.When(a.LayoutNarrow, s.MaxWidth(78), s.PaddingX(4))),
+		).OnClick(func() {
+			a.WebPopoverOpen.Set(!a.WebPopoverOpen.Peek())
+		})
+		ui.Popover(webBtn, a.WebPopoverOpen, func(panel ui.Element) {
+			a.renderWebPopover(panel)
+		}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6})
 
 		ui.Button(i18n.T("设置")).Style(ghostBtnStyle).OnClick(func() {
 			a.OpenSettingsModal()

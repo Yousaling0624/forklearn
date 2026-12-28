@@ -37,6 +37,7 @@ var (
 func (a *App) Close() {
 	a.CancelForkStream()
 	a.CancelQuickAskStream()
+	_ = a.StopWebServer()
 	a.mu.RLock()
 	q := a.lectureQueue
 	a.mu.RUnlock()
