@@ -17,24 +17,46 @@
   /* ----------------------------------------------------------------------- */
   /* Constants (mirroring internal/tree/layout3d.go)                         */
   /* ----------------------------------------------------------------------- */
-  const GOLDEN_ANGLE = 2.399963229728653;
-  const PHASE = 0.55;
-  const SEC_BASE_DIST = 200;
-  const SEC_ARC = 84;
-  const SEC_LANE = 232;
-  const SEC_DROOP = 34;
-  const FORK_STEP = 208;
-  const FORK_LANE = 218;
-  const FORK_DROOP = 30;
+  // Compact 3D-only card sizes (world units are logical DIPs), mirroring CardSize3D.
+  const CARD_SIZES_3D = {
+    root: { w: 184, h: 48 },
+    chapter: { w: 168, h: 44 },
+    section: { w: 144, h: 34 },
+    fork: { w: 140, h: 32 },
+  };
+  // Perspective visual-scale clamp relative to the scale at the camera target depth.
+  const SCALE_REL_MIN = 0.64;
+  const SCALE_REL_MAX = 1.08;
+  // 3D layout tuning constants (mirroring internal/tree/layout3d.go).
+  const LAYOUT_3D = {
+    chapterRingCollapsed: 330,
+    chapterRingMinExpand: 460,
+    chapterRingMaxExpand: 480,
+    sectionTiers: 4,
+    sectionTierBase: 192,
+    sectionTierStep: 168,
+    sectionPitch: 168,
+    sectorGap: 0.16,
+    sectorUsable: 0.86,
+    sectorMin: 0.5,
+    forkStep: 168,
+    forkNestedStep: 104,
+    forkLane: 150,
+    forkDroop: 16,
+  };
   const FOV = 0.82;
   const NEAR = 12;
   const MIN_DIST = 190;
   const MAX_DIST = 5600;
   const MIN_PITCH = -1.15;
   const MAX_PITCH = 1.15;
-  const DEFAULT_YAW = -0.62;
-  const DEFAULT_PITCH = 0.34;
-  const TOGGLE_SIZE = 24;
+  const DEFAULT_YAW = -0.38;
+  const DEFAULT_PITCH = 0.58;
+  const DEFAULT_DIST = 1200;
+  const MAX_FIT_VISUAL_SCALE = 1.05;
+  const ZOOM_PERCENT_MIN = 40;
+  const ZOOM_PERCENT_MAX = 220;
+  const TOGGLE_SIZE = 18;
   const ORBIT_SPEED = 0.14;
   const ORBIT_YAW_GAIN = 0.0062;
   const ORBIT_PITCH_GAIN = 0.0048;
@@ -43,7 +65,7 @@
   const FROM_DAMP = 7.5;
   const INERTIA_DAMP = 4.2;
   const APPEAR_SECONDS = 0.36;
-  const CARD_WIDTH = 296;
+  const CARD_WIDTH = 268;
   const CARD_GAP = 8;
   const FONT = 'Inter, "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif';
 
@@ -76,6 +98,27 @@
     return v;
   }
   function globalClamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function clampRelScale(rel) { return globalClamp(rel, SCALE_REL_MIN, SCALE_REL_MAX); }
+  function zoomFitDist() {
+    const base = camState().fitDist;
+    return base > 0 ? base : DEFAULT_DIST;
+  }
+  function zoomDistBounds(fitDist) {
+    if (!(fitDist > 0)) fitDist = DEFAULT_DIST;
+    const lo = clampDist(fitDist / (ZOOM_PERCENT_MAX / 100));
+    let hi = clampDist(fitDist / (ZOOM_PERCENT_MIN / 100));
+    if (hi < lo) hi = lo;
+    return [lo, hi];
+  }
+  function clampZoomDist(dist, fitDist) {
+    const b = zoomDistBounds(fitDist);
+    return Math.max(b[0], Math.min(b[1], dist));
+  }
+  function zoomPercentFor(dist, fitDist) {
+    if (!(fitDist > 0)) fitDist = DEFAULT_DIST;
+    if (!(dist > 0)) return 100;
+    return globalClamp(Math.round(fitDist / dist * 100), ZOOM_PERCENT_MIN, ZOOM_PERCENT_MAX);
+  }
 
   /* ----------------------------------------------------------------------- */
   /* Colors                                                                  */
@@ -126,7 +169,8 @@
     let r = c.r, g = c.g, b = c.b;
     let a = c.a == null ? 1 : c.a;
     if (fog > 0) {
-      const f = Math.min(fog * 0.55, 0.55);
+      // Keep atmospheric attenuation gentle so distant cards stay crisp and readable.
+      const f = Math.min(fog * 0.36, 0.36);
       r += (pal.bg.r - r) * f;
       g += (pal.bg.g - g) * f;
       b += (pal.bg.b - b) * f;
@@ -173,14 +217,14 @@
   /* 3D layout (mirroring internal/tree/layout3d.go)                         */
   /* ----------------------------------------------------------------------- */
   function cardSizeFor(node) {
-    const sz = TREE_CARD_SIZES[node && node.kind] || TREE_CARD_SIZES.section;
+    const sz = CARD_SIZES_3D[(node && node.kind) || 'section'] || CARD_SIZES_3D.section;
     return { w: sz.w, h: sz.h };
   }
 
   function buildEdge3D(parent, child) {
     const chord = vSub(child.pos, parent.pos);
     const chordLen = vLen(chord);
-    let arch = Math.max(24, Math.min(92, chordLen * 0.12));
+    let arch = Math.max(24, Math.min(72, chordLen * 0.12));
     const isFork = child.node.kind === 'fork';
     if (isFork) arch *= 1.12;
     const c1 = vAdd(vAdd(parent.pos, vScale(chord, 0.28)), { x: 0, y: arch, z: 0 });
@@ -221,6 +265,63 @@
     return { center: center, radius: radius };
   }
 
+  function tierDistance3D(tier, scale) {
+    return (LAYOUT_3D.sectionTierBase + tier * LAYOUT_3D.sectionTierStep) * scale;
+  }
+  function tierYOffset3D(tier) { return tier * 10 - 6; }
+  function tierCapacity3D(dist, phiMax) {
+    if (dist <= 1 || phiMax <= 0) return 1;
+    const ratio = LAYOUT_3D.sectionPitch / (2 * dist);
+    if (ratio >= 1) return 1;
+    const step = Math.asin(ratio);
+    const c = Math.floor(phiMax / step) + 1;
+    return c < 1 ? 1 : c;
+  }
+  function sectionTierCounts3D(n, phiMax, tierScale) {
+    const counts = new Array(LAYOUT_3D.sectionTiers).fill(0);
+    let rem = n;
+    for (let k = 0; k < LAYOUT_3D.sectionTiers && rem > 0; k++) {
+      let c = tierCapacity3D(tierDistance3D(k, tierScale), phiMax);
+      if (c > rem) c = rem;
+      counts[k] = c;
+      rem -= c;
+    }
+    if (rem > 0) counts[LAYOUT_3D.sectionTiers - 1] += rem;
+    return counts;
+  }
+  function forkTierDistance3D(level, scale) {
+    const row = LAYOUT_3D.sectionTiers + level - 1;
+    return (LAYOUT_3D.sectionTierBase + row * LAYOUT_3D.sectionTierStep) * scale;
+  }
+  function requiredSector3D(nSections, levelCounts, tierScale) {
+    let hasForks = false;
+    for (const c of levelCounts) {
+      if (c > 0) { hasForks = true; break; }
+    }
+    if (nSections <= 0 && !hasForks) return 0;
+    const feasible = (phiMax) => {
+      let secCap = 0;
+      for (let k = 0; k < LAYOUT_3D.sectionTiers; k++) {
+        secCap += tierCapacity3D(tierDistance3D(k, tierScale), phiMax);
+      }
+      if (secCap < nSections) return false;
+      for (let i = 0; i < levelCounts.length; i++) {
+        const c = levelCounts[i];
+        if (c <= 0) continue;
+        if (tierCapacity3D(forkTierDistance3D(i + 1, tierScale), phiMax) < c) return false;
+      }
+      return true;
+    };
+    const maxHalf = Math.PI * 0.6;
+    if (!feasible(maxHalf)) return maxHalf / (0.5 * LAYOUT_3D.sectorUsable);
+    let lo = 0, hi = maxHalf;
+    for (let i = 0; i < 28; i++) {
+      const mid = (lo + hi) / 2;
+      if (feasible(mid)) hi = mid; else lo = mid;
+    }
+    return hi / (0.5 * LAYOUT_3D.sectorUsable);
+  }
+
   function computeLayout3D() {
     const nodes = state.nodes || [];
     const byId = new Map();
@@ -239,7 +340,7 @@
     if (!nodes.length) {
       return { rootId: '', nodes: [], byId: new Map(), edges: [], activePath: activePath, center: v3(0, 0, 0), radius: 1 };
     }
-    let root = nodes.find((n) => n.kind === 'root') || nodes[0];
+    const root = nodes.find((n) => n.kind === 'root') || nodes[0];
 
     const children = new Map();
     for (const n of nodes) {
@@ -285,6 +386,7 @@
     walk(root.id);
 
     const collapsed = state.treeCollapsed || new Set();
+    const isCollapsed = (id) => collapsed.has(id);
     const boxes = [];
     const boxById = new Map();
 
@@ -318,9 +420,52 @@
 
     place(root, v3(0, 0, 0), 0, 0);
 
-    const placeSubtree = (n, pos, outDir, depth, ordinal) => {
+    const visMemo = new Map();
+    const visCount = (id) => {
+      if (visMemo.has(id)) return visMemo.get(id);
+      let v = 1;
+      if (!isCollapsed(id)) {
+        for (const ch of children.get(id) || []) v += visCount(ch.id);
+      }
+      visMemo.set(id, v);
+      return v;
+    };
+    visCount(root.id);
+
+    // Visible child forks of a chapter, grouped by nesting level (1 = fork of a section).
+    const collectChapterForks = (ch) => {
+      const out = [];
+      let maxLevel = 0;
+      const walkForks = (sectionID, parentKey, level, kids) => {
+        for (const f of kids) {
+          out.push({ node: f, level: level, parentKey: parentKey, sectionID: sectionID });
+          if (level > maxLevel) maxLevel = level;
+          if (!isCollapsed(f.id)) walkForks(sectionID, f.id, level + 1, children.get(f.id) || []);
+        }
+      };
+      if (!isCollapsed(ch.id)) {
+        for (const sec of children.get(ch.id) || []) {
+          if (isCollapsed(sec.id)) continue;
+          walkForks(sec.id, '', 1, children.get(sec.id) || []);
+        }
+      }
+      const levelCounts = new Array(maxLevel).fill(0);
+      for (const f of out) levelCounts[f.level - 1]++;
+      return { forks: out, levelCounts: levelCounts };
+    };
+
+    const secPhi = new Map();
+    const placedForkPhi = new Map();
+
+    const placeSection = (sec, pos, ordinal, phi) => {
+      place(sec, pos, 2, ordinal);
+      secPhi.set(sec.id, phi);
+    };
+
+    // placeForkSubtree places non-chapter root-child subtrees (rare) radially outward.
+    const placeForkSubtree = (n, pos, outDir, depth, ordinal) => {
       place(n, pos, depth, ordinal);
-      if (collapsed.has(n.id)) return;
+      if (isCollapsed(n.id)) return;
       const kids = children.get(n.id) || [];
       if (!kids.length) return;
       let od = vNorm(outDir);
@@ -328,46 +473,222 @@
       const tangent = { x: -od.z, y: 0, z: od.x };
       const k = kids.length;
       const half = (k - 1) / 2;
-      const maxT = Math.max(half, 1);
-      let baseDist = FORK_STEP, arc = 0, lane = FORK_LANE, droop = FORK_DROOP;
-      if (n.kind === 'chapter') {
-        baseDist = SEC_BASE_DIST;
-        arc = SEC_ARC;
-        lane = SEC_LANE;
-        droop = SEC_DROOP;
-      }
       for (let j = 0; j < k; j++) {
-        const ch = kids[j];
-        const t = j - half;
-        const u = t / maxT;
-        const out = baseDist + (1 - u * u) * arc;
-        const lateral = t * lane;
-        const vertical = -u * u * droop;
-        const childPos = vAdd(vAdd(vAdd(pos, vScale(od, out)), vScale(tangent, lateral)), { x: 0, y: vertical, z: 0 });
-        placeSubtree(ch, childPos, od, depth + 1, ordinal);
+        const lateral = (j - half) * LAYOUT_3D.forkLane;
+        const yOff = j % 2 === 1 ? LAYOUT_3D.forkDroop * 0.5 : -LAYOUT_3D.forkDroop;
+        const fpos = vAdd(vAdd(vAdd(pos, vScale(od, LAYOUT_3D.forkNestedStep)), vScale(tangent, lateral)), { x: 0, y: yOff, z: 0 });
+        placeForkSubtree(kids[j], fpos, od, depth + 1, ordinal);
       }
     };
 
-    if (!collapsed.has(root.id)) {
+    // Lay forks out on dedicated terrace rows beyond the outer section tier. Each nesting
+    // level shares the angular packing of its row; forks target their parent's angle.
+    const placeChapterForks = (pos, thetaCenter, usable, ordinal, tierScale, forks, levelCounts) => {
+      if (!forks.length) return;
+      const phiMax = usable / 2;
+      for (let level = 1; level <= levelCounts.length; level++) {
+        const items = forks.filter((f) => f.level === level);
+        if (!items.length) continue;
+        const d = forkTierDistance3D(level, tierScale);
+        let ratio = LAYOUT_3D.sectionPitch / (2 * d);
+        if (ratio >= 0.999) ratio = 0.999;
+        const delta = 2 * Math.asin(ratio);
+        const slots = items.map((f, i) => {
+          let target = f.parentKey === '' ? (secPhi.get(f.sectionID) || 0) : (placedForkPhi.get(f.parentKey) || 0);
+          if (target < -phiMax) target = -phiMax;
+          if (target > phiMax) target = phiMax;
+          return { idx: i, target: target };
+        });
+        slots.sort((a, b) => {
+          if (a.target !== b.target) return a.target - b.target;
+          const ia = items[a.idx].node.id;
+          const ib = items[b.idx].node.id;
+          return ia < ib ? -1 : ia > ib ? 1 : 0;
+        });
+        const packed = new Array(items.length).fill(0);
+        for (let i = 0; i < slots.length; i++) {
+          let t = slots[i].target;
+          if (i > 0 && t < packed[i - 1] + delta) t = packed[i - 1] + delta;
+          packed[i] = t;
+        }
+        if (packed[packed.length - 1] > phiMax) {
+          packed[packed.length - 1] = phiMax;
+          for (let i = packed.length - 2; i >= 0; i--) {
+            if (packed[i] > packed[i + 1] - delta) packed[i] = packed[i + 1] - delta;
+          }
+        }
+        if (packed[0] < -phiMax) {
+          for (let i = 0; i < packed.length; i++) {
+            packed[i] = packed.length > 1 ? -phiMax + 2 * phiMax * i / (packed.length - 1) : 0;
+          }
+        }
+        const yOff = tierYOffset3D(LAYOUT_3D.sectionTiers + level - 1);
+        for (let i = 0; i < slots.length; i++) {
+          const f = items[slots[i].idx];
+          const phi = packed[i];
+          const ang = thetaCenter + phi;
+          const dir = { x: Math.cos(ang), y: 0, z: Math.sin(ang) };
+          const fpos = vAdd(vAdd(pos, vScale(dir, d)), { x: 0, y: yOff, z: 0 });
+          place(f.node, fpos, 2 + level, ordinal);
+          placedForkPhi.set(f.node.id, phi);
+        }
+      }
+    };
+
+    const placeChapterSections = (ch, pos, thetaCenter, sector, ordinal, tierScale, forks, levelCounts) => {
+      if (isCollapsed(ch.id)) return;
+      const kids = children.get(ch.id) || [];
+      if (!kids.length) return;
+      let usable = sector * LAYOUT_3D.sectorUsable;
+      const maxUsable = Math.PI * 1.15;
+      if (usable > maxUsable) usable = maxUsable;
+      const phiMax = usable / 2;
+      const counts = sectionTierCounts3D(kids.length, phiMax, tierScale);
+      let idx = 0;
+      for (let k = 0; k < LAYOUT_3D.sectionTiers; k++) {
+        const cnt = counts[k];
+        if (cnt <= 0) continue;
+        const d = tierDistance3D(k, tierScale);
+        const yOff = tierYOffset3D(k);
+        let halfSpan = phiMax;
+        if (cnt > 1) {
+          let ratio = LAYOUT_3D.sectionPitch / (2 * d);
+          if (ratio >= 1) ratio = 0.999;
+          const stepAngle = 2 * Math.asin(ratio);
+          const need = stepAngle * (cnt - 1) / 2;
+          if (need < halfSpan) halfSpan = need;
+        } else {
+          halfSpan = 0;
+        }
+        for (let j = 0; j < cnt && idx < kids.length; j++) {
+          const phi = cnt > 1 ? -halfSpan + 2 * halfSpan * j / (cnt - 1) : 0;
+          const ang = thetaCenter + phi;
+          const dir = { x: Math.cos(ang), y: 0, z: Math.sin(ang) };
+          const childPos = vAdd(vAdd(pos, vScale(dir, d)), { x: 0, y: yOff, z: 0 });
+          placeSection(kids[idx], childPos, ordinal, phi);
+          idx++;
+        }
+      }
+      // Safety net for any leftover children (very wide chapters).
+      for (; idx < kids.length; idx++) {
+        const d = tierDistance3D(LAYOUT_3D.sectionTiers - 1, tierScale) + LAYOUT_3D.sectionTierStep * (idx - kids.length + 1);
+        const dir = { x: Math.cos(thetaCenter), y: 0, z: Math.sin(thetaCenter) };
+        placeSection(kids[idx], vAdd(pos, vScale(dir, d)), ordinal, 0);
+      }
+      placeChapterForks(pos, thetaCenter, usable, ordinal, tierScale, forks, levelCounts);
+    };
+
+    if (!isCollapsed(root.id)) {
       const rootKids = children.get(root.id) || [];
       const n = rootKids.length;
-      const spreadY = 64 + 20 * Math.sqrt(n);
-      const baseR = 238 + 16 * Math.sqrt(n);
-      let chapterOrd = 0;
-      for (let i = 0; i < n; i++) {
-        const ch = rootKids[i];
-        const t = n > 1 ? i / (n - 1) : 0.5;
-        const y = spreadY * (1 - 2 * t);
-        const theta = i * GOLDEN_ANGLE + PHASE;
-        const r = baseR * (0.9 + 0.1 * (i % 2));
-        const pos = { x: Math.cos(theta) * r, y: y, z: Math.sin(theta) * r };
-        const outDir = { x: Math.cos(theta), y: 0, z: Math.sin(theta) };
-        let ordinal = 0;
-        if (ch.kind === 'chapter') {
-          chapterOrd++;
-          ordinal = chapterOrd;
+      if (n > 0) {
+        const plans = [];
+        let anyExpanded = false;
+        let maxVis = 1;
+        let bigIdx = 0;
+        let totalWeight = 0;
+        for (let i = 0; i < n; i++) {
+          const ch = rootKids[i];
+          const v = Math.max(1, visCount(ch.id));
+          const forkInfo = ch.kind === 'chapter' ? collectChapterForks(ch) : { forks: [], levelCounts: [] };
+          plans.push({
+            node: ch,
+            weight: v,
+            need: 0,
+            sector: 0,
+            center: 0,
+            pos: v3(0, 0, 0),
+            forks: forkInfo.forks,
+            levelCounts: forkInfo.levelCounts,
+          });
+          totalWeight += v;
+          if (v > maxVis) { maxVis = v; bigIdx = i; }
+          if (v > 1) anyExpanded = true;
         }
-        placeSubtree(ch, pos, outDir, 1, ordinal);
+
+        let ringR = LAYOUT_3D.chapterRingCollapsed;
+        if (anyExpanded) {
+          ringR = 430 + 5.5 * maxVis + 6 * Math.max(0, n - 4);
+          if (ringR < LAYOUT_3D.chapterRingMinExpand) ringR = LAYOUT_3D.chapterRingMinExpand;
+          if (ringR > LAYOUT_3D.chapterRingMaxExpand) ringR = LAYOUT_3D.chapterRingMaxExpand;
+        }
+
+        let gap = LAYOUT_3D.sectorGap;
+        let avail = 2 * Math.PI - gap * n;
+        if (avail < 0.5) { gap = 0; avail = 2 * Math.PI; }
+        let minSector = LAYOUT_3D.sectorMin;
+        const cardNeed = 2 * Math.asin(Math.min((CARD_SIZES_3D.chapter.w / 2 + 12) / ringR, 0.95)) * 1.15;
+        if (cardNeed > minSector) minSector = cardNeed;
+
+        let tierScale = 1;
+        for (let iter = 0; iter < 28; iter++) {
+          let totalNeed = 0;
+          for (const plan of plans) {
+            const ch = plan.node;
+            const direct = isCollapsed(ch.id) ? 0 : (children.get(ch.id) || []).length;
+            let need = requiredSector3D(direct, plan.levelCounts, tierScale);
+            if (need < minSector) need = minSector;
+            plan.need = need;
+            totalNeed += need;
+          }
+          if (totalNeed <= avail || iter === 27) break;
+          tierScale *= 1.06;
+        }
+
+        let totalNeed = 0;
+        for (const plan of plans) totalNeed += plan.need;
+        let spare = avail - totalNeed;
+        if (spare < 0) spare = 0;
+        for (const plan of plans) {
+          let extra = 0;
+          if (spare > 0 && totalWeight > 0) extra = spare * plan.weight / totalWeight;
+          plan.sector = plan.need + extra;
+        }
+
+        // Lay sectors out sequentially around the circle.
+        let angle = 0;
+        for (const plan of plans) {
+          plan.center = angle + plan.sector / 2;
+          angle += plan.sector + gap;
+        }
+
+        // Rotate the ring so the biggest chapter sits at the side of the default camera,
+        // where radial tiers separate cleanly on screen. When every chapter is collapsed,
+        // center a gap on the camera azimuth instead.
+        const thetaCam = Math.PI / 2 - DEFAULT_YAW;
+        let delta;
+        if (anyExpanded) {
+          delta = wrapRad(thetaCam + Math.PI / 2 - plans[bigIdx].center);
+        } else {
+          const gapCenter = 2 * Math.PI - gap / 2;
+          delta = wrapRad(thetaCam - gapCenter);
+        }
+        for (const plan of plans) plan.center = wrapRad(plan.center + delta);
+
+        let chapterOrd = 0;
+        for (let i = 0; i < plans.length; i++) {
+          const plan = plans[i];
+          const ch = plan.node;
+          const theta = plan.center;
+          const y = n > 1 ? (i % 2 === 0 ? 18 : -18) : 0;
+          const pos = { x: Math.cos(theta) * ringR, y: y, z: Math.sin(theta) * ringR };
+          let ordinal = 0;
+          if (ch.kind === 'chapter') {
+            chapterOrd++;
+            ordinal = chapterOrd;
+          }
+          plan.pos = pos;
+          place(ch, pos, 1, ordinal);
+          if (ch.kind === 'chapter') {
+            placeChapterSections(ch, pos, theta, plan.sector, ordinal, tierScale, plan.forks, plan.levelCounts);
+          } else if (!isCollapsed(ch.id)) {
+            const outDir = { x: Math.cos(theta), y: 0, z: Math.sin(theta) };
+            for (const kid of children.get(ch.id) || []) {
+              const pos2 = vAdd(pos, vScale(outDir, LAYOUT_3D.forkStep));
+              placeForkSubtree(kid, pos2, outDir, 2, ordinal);
+            }
+          }
+        }
       }
     }
 
@@ -449,22 +770,101 @@
     };
   }
 
+  // visualScale3D returns the perspective-clamped pixels-per-world-unit for a card at view depth.
+  // The clamp bounds the depth ratio relative to the camera target depth so foreground cards
+  // never explode into giant banners while zoom still scales cards naturally.
+  function visualScale3D(cam, depth, viewH) {
+    cam = normalizeCamera(cam);
+    if (!(viewH > 0)) viewH = 540;
+    const focal = (viewH / 2) / Math.tan(cam.fov / 2);
+    const ref = focal / cam.dist;
+    if (depth <= cam.near) return ref * SCALE_REL_MAX;
+    return ref * clampRelScale(cam.dist / depth);
+  }
+
+  // fitCamera3D frames the whole 3D layout inside the viewport for the given yaw and pitch.
+  // It fits actual projected card bounds (not just a bounding sphere), centers the projected
+  // content inside the safe area (reserving room for the bottom floating toolbar), and picks
+  // the largest zoom that keeps every card comfortably inside the margins.
   function fitCamera3D(layout, viewW, viewH, yaw, pitch) {
     if (!(viewW > 0)) viewW = 960;
     if (!(viewH > 0)) viewH = 540;
-    const halfV = FOV / 2;
-    const aspect = viewW / viewH;
-    const halfH = Math.atan(Math.tan(halfV) * aspect);
-    let half = Math.min(halfV, halfH) * 0.84;
-    if (half < 0.12) half = 0.12;
-    let radius = layout.radius || 1;
-    if (radius < 180) radius = 180;
-    const dist = clampDist(radius / Math.sin(half));
+    const cam = {
+      yaw: yaw,
+      pitch: clampPitch(pitch),
+      dist: DEFAULT_DIST,
+      target: { x: layout.center.x, y: layout.center.y, z: layout.center.z },
+      fov: FOV,
+      near: NEAR,
+    };
+    if (!layout.nodes.length) return cam;
+    let padX = 44;
+    if (viewW < 520) padX = 18;
+    let padTop = 26;
+    let padBottom = 96; // room for the floating bottom toolbar
+    if (viewH < 420) { padTop = 14; padBottom = 64; }
+    const focal = (viewH / 2) / Math.tan(FOV / 2);
+    const cardVisual = (dist, depth) => (focal / dist) * clampRelScale(dist / depth);
+    const fitsAt = (target, dist) => {
+      const c = Object.assign({}, cam, { target: target, dist: dist });
+      const fr = cameraFrame(c, viewW, viewH);
+      for (const box of layout.nodes) {
+        const pr = projectPoint(fr, box.pos);
+        if (!pr.ok) return false;
+        const vs = cardVisual(dist, pr.depth);
+        const hw = box.w * vs / 2;
+        const hh = box.h * vs / 2;
+        if (pr.x - hw < padX || pr.x + hw > viewW - padX || pr.y - hh < padTop || pr.y + hh > viewH - padBottom) {
+          return false;
+        }
+      }
+      return true;
+    };
+    const fitDist = (target) => {
+      let lo = MIN_DIST, hi = MAX_DIST;
+      if (!fitsAt(target, hi)) return hi;
+      for (let i = 0; i < 36; i++) {
+        const mid = (lo + hi) / 2;
+        if (fitsAt(target, mid)) hi = mid; else lo = mid;
+      }
+      let dist = hi;
+      const minDist = focal / MAX_FIT_VISUAL_SCALE;
+      if (dist < minDist) dist = minDist;
+      return clampDist(dist);
+    };
+    const basis = cameraFrame(cam, 1000, 600);
+    let target = { x: layout.center.x, y: layout.center.y, z: layout.center.z };
+    const desiredCX = viewW / 2;
+    const desiredCY = (padTop + (viewH - padBottom)) / 2;
+    let dist = fitDist(target);
+    for (let pass = 0; pass < 4; pass++) {
+      const c = Object.assign({}, cam, { target: target, dist: dist });
+      const fr = cameraFrame(c, viewW, viewH);
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const box of layout.nodes) {
+        const pr = projectPoint(fr, box.pos);
+        if (!pr.ok) continue;
+        const vs = cardVisual(dist, pr.depth);
+        const hw = box.w * vs / 2;
+        const hh = box.h * vs / 2;
+        if (pr.x - hw < minX) minX = pr.x - hw;
+        if (pr.x + hw > maxX) maxX = pr.x + hw;
+        if (pr.y - hh < minY) minY = pr.y - hh;
+        if (pr.y + hh > maxY) maxY = pr.y + hh;
+      }
+      if (maxX <= minX || maxY <= minY) break;
+      const dxPix = (minX + maxX) / 2 - desiredCX;
+      const dyPix = (minY + maxY) / 2 - desiredCY;
+      if (Math.abs(dxPix) < 0.5 && Math.abs(dyPix) < 0.5) break;
+      const scaleRef = focal / dist;
+      target = vAdd(vAdd(target, vScale(basis.right, dxPix / scaleRef)), vScale(basis.up, -dyPix / scaleRef));
+      dist = fitDist(target);
+    }
     return {
       yaw: yaw,
       pitch: clampPitch(pitch),
       dist: dist,
-      target: { x: layout.center.x, y: layout.center.y, z: layout.center.z },
+      target: { x: target.x, y: target.y, z: target.z },
       fov: FOV,
       near: NEAR,
     };
@@ -500,14 +900,15 @@
     for (const box of layout.nodes) {
       const pr = projectPoint(frame, box.pos);
       if (!pr.ok) continue;
+      const vs = visualScale3D(cam, pr.depth, viewH);
       const pn = {
         box: box,
         x: pr.x,
         y: pr.y,
-        w: box.w * pr.scale,
-        h: box.h * pr.scale,
+        w: box.w * vs,
+        h: box.h * vs,
         depth: pr.depth,
-        scale: pr.scale,
+        scale: vs,
         fog: fogAtDepth(pr.depth, cam.dist, layout.radius),
       };
       res.nodes.push(pn);
@@ -555,7 +956,7 @@
     if (!pn.box.hasChildren) return null;
     const size = TOGGLE_SIZE * pn.scale;
     return {
-      x: pn.x + pn.w / 2 - (TOGGLE_SIZE + 10) * pn.scale,
+      x: pn.x + pn.w / 2 - (TOGGLE_SIZE + 8) * pn.scale,
       y: pn.y - size / 2,
       w: size,
       h: size,
@@ -605,7 +1006,7 @@
   function camState() {
     if (!state.tree3DCam) {
       state.tree3DCam = {
-        yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH, dist: 1200,
+        yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH, dist: DEFAULT_DIST,
         tx: 0, ty: 0, tz: 0, fitDist: 0,
       };
     }
@@ -639,7 +1040,7 @@
     const c = camState();
     c.yaw = DEFAULT_YAW;
     c.pitch = DEFAULT_PITCH;
-    c.dist = 1200;
+    c.dist = DEFAULT_DIST;
     c.tx = 0;
     c.ty = 0;
     c.tz = 0;
@@ -676,9 +1077,7 @@
   }
   function zoomPercent() {
     const c = camState();
-    if (!(c.dist > 0)) return 100;
-    const base = c.fitDist > 0 ? c.fitDist : 1200;
-    return globalClamp(Math.round(base / c.dist * 100), 1, 999);
+    return zoomPercentFor(c.dist, zoomFitDist());
   }
   function updateOrbitButton() {
     if (!RT.orbitBtn) return;
@@ -853,14 +1252,32 @@
     ctx.fillText(str, x, top + size * 0.64);
   }
 
+  function fontCss(weight, size) { return `${weight} ${size}px ${FONT}`; }
+  function measureTextW(ctx, text, weight, size) {
+    ctx.font = fontCss(weight, size);
+    return ctx.measureText(String(text == null ? '' : text)).width;
+  }
+  function fitTextAt(ctx, text, weight, size, maxW) {
+    ctx.font = fontCss(weight, size);
+    if (!(maxW > 0)) return '';
+    return fitText(ctx, String(text == null ? '' : text), maxW);
+  }
+  function fillCircle(ctx, cx, cy, d, color) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, d / 2, 0, Math.PI * 2);
+    ctx.fillStyle = rgba(color);
+    ctx.fill();
+  }
+
   function drawToggle(ctx, pn, pal, alpha) {
     const box = pn.box;
     if (!box.hasChildren) return;
     const tr = toggleRect(pn);
-    if (!tr || tr.w < 6 || tr.h < 6) return;
+    if (!tr || tr.w < 5 || tr.h < 5) return;
     const sc = pn.scale;
     const collapsed = box.collapsed;
-    const rad = globalClamp(6 * sc, 3, 7);
+    let rad = globalClamp(6 * sc, 2.2, 6.5);
+    if (rad > tr.h * 0.5) rad = tr.h * 0.5;
     const bg = collapsed ? pal.accentSoft : pal.controlBg;
     const fg = collapsed ? pal.accent : pal.textSecondary;
     const border = collapsed ? pal.accentBorder : pal.separator;
@@ -871,14 +1288,20 @@
     ctx.lineWidth = 1;
     ctx.strokeStyle = rgba(fade(border, pal, pn.fog, alpha));
     ctx.stroke();
+
     let glyph = '−';
-    let size = 11.5 * sc;
+    let size = globalClamp(11.5 * sc, 8, 12.5);
     if (collapsed) {
       glyph = '+' + Math.min(box.directChildren, 99);
-      size = 9.5 * sc;
+      size = globalClamp(9.5 * sc, 6.2, 10);
+      ctx.font = fontCss(500, size);
+      if (ctx.measureText(glyph).width > tr.w - 2) {
+        // Tiny projected badges show a crisp "+" instead of overflowing digits.
+        glyph = '+';
+        size = globalClamp(11 * sc, 7.5, 12.5);
+      }
     }
-    size = globalClamp(size, 6.5, 12.5);
-    ctx.font = `500 ${size}px ${FONT}`;
+    ctx.font = fontCss(500, size);
     const gw = ctx.measureText(glyph).width;
     ctx.fillStyle = rgba(fade(fg, pal, pn.fog, alpha));
     ctx.textAlign = 'left';
@@ -899,30 +1322,30 @@
     const y = pn.y - h / 2;
     const fog = pn.fog;
     const fc = (c) => fade(c, pal, fog, alpha);
-
     const pending = !!(node.is_fallback_node || node.gen_status === 'failed');
-    let radius = 9 * sc;
-    if (kind === 'root') radius = 10 * sc;
-    radius = Math.max(2.5, Math.min(radius, h * 0.34));
 
-    // Soft elevation shadow.
+    let radius = 8 * sc;
+    if (kind === 'root') radius = 10 * sc;
+    radius = Math.max(2.2, Math.min(radius, h * 0.34));
+
+    // Soft elevation: active glow, hover lift, root anchor, quiet default.
     let shCol, shBlur, shOy;
     if (box.isActive) {
-      shCol = withAlpha(pal.accent, 0.30);
-      shBlur = 14 * sc;
-      shOy = 2.5 * sc;
+      shCol = withAlpha(pal.accent, 0.28);
+      shBlur = 11 * sc;
+      shOy = 2.4 * sc;
     } else if (hovered) {
       shCol = withAlpha(pal.shadow, Math.min(1, pal.shadow.a * 1.8));
-      shBlur = 12 * sc;
-      shOy = 3 * sc;
+      shBlur = 10 * sc;
+      shOy = 2.4 * sc;
     } else if (kind === 'root') {
       shCol = withAlpha(pal.shadow, Math.min(1, pal.shadow.a * 1.6));
-      shBlur = 12 * sc;
-      shOy = 3 * sc;
+      shBlur = 10 * sc;
+      shOy = 2.4 * sc;
     } else {
       shCol = pal.shadow;
-      shBlur = 7 * sc;
-      shOy = 1.6 * sc;
+      shBlur = 5.5 * sc;
+      shOy = 1.2 * sc;
     }
     ctx.save();
     ctx.shadowColor = rgba(fc(shCol));
@@ -955,154 +1378,185 @@
     ctx.strokeStyle = rgba(fc(border));
     ctx.stroke();
 
-    if (sc < 0.26) return;
+    if (sc < 0.2) return;
 
-    const padL = 16 * sc;
-    let padR = 14 * sc;
-    if (box.hasChildren) padR = (TOGGLE_SIZE + 14) * sc;
+    // Compact card padding scales with the card, with a readable pixel floor.
+    const padL = globalClamp(10 * sc, 5, 12);
+    let padR = globalClamp(10 * sc, 5, 12);
+    if (box.hasChildren) padR = globalClamp((TOGGLE_SIZE + 5) * sc, 10.5, 23);
     const contentW = w - padL - padR;
+    if (contentW < 10) {
+      drawToggle(ctx, pn, pal, alpha);
+      return;
+    }
+    const vPad = globalClamp(2.4 * sc, 1.2, 4);
+    const innerH = h - 2 * vPad;
+
+    const dotD = globalClamp(6 * sc, 3.6, 6.2);
+    let dotColor = pal.dotTodo;
+    if (node.learn_status === 'mastered') dotColor = pal.dotMastered;
+    else if (node.learn_status === 'learning') dotColor = pal.dotLearning;
+    if (pending) dotColor = pal.dotPending;
+    const fDot = fc(dotColor);
+
+    const titleText = cleanTitle(node.title);
+    const titleColor = box.isActive ? pal.accent : pal.textPrimary;
 
     ctx.save();
     roundRectPath(ctx, x, y, w, h, radius);
     ctx.clip();
 
-    if (contentW >= 12 * sc) {
-      const dotD = globalClamp(6 * sc, 3, 6.5);
-      let dotColor = pal.dotTodo;
-      if (node.learn_status === 'mastered') dotColor = pal.dotMastered;
-      else if (node.learn_status === 'learning') dotColor = pal.dotLearning;
-      if (pending) dotColor = pal.dotPending;
-      const metaSize = globalClamp(10 * sc, 7, 11.5);
-      const titleText = cleanTitle(node.title);
-
-      if (kind === 'root') {
-        const metaText = t('rootOverline');
+    if (kind === 'root') {
+      const metaSize = globalClamp(10.5 * sc, 7, 10.5);
+      const titleSize = globalClamp(15 * sc, 8.8, 15.5);
+      const gap = globalClamp(3 * sc, 1, 4.5);
+      const metaLH = metaSize * 1.32;
+      const titleLH = titleSize * 1.32;
+      const blockH = metaLH + gap + titleLH;
+      const titleStr = fitTextAt(ctx, titleText, 600, titleSize, contentW);
+      if (blockH <= innerH) {
         const statsText = (box.chapterCount > 0 || box.totalLeafCount > 0)
           ? t('rootStats', box.chapterCount, box.masteredCount, box.totalLeafCount)
           : '';
-        const statsSize = globalClamp(9.5 * sc, 6.5, 11);
-        const titleSize = globalClamp(15 * sc, 8.5, 18);
-        const metaLH = metaSize * 1.32;
-        const titleLH = titleSize * 1.32;
-        const gap = 6 * sc;
-        const totalH = metaLH + gap + titleLH;
-        const top = y + (h - totalH) / 2;
-        let metaMaxW = contentW;
-        let statsDrawn = '';
+        const metaStr = fitTextAt(ctx, t('rootOverline'), 500, metaSize, contentW);
+        const metaW = measureTextW(ctx, metaStr, 500, metaSize);
+        let statsStr = '';
         let statsW = 0;
-        if (statsText && contentW > 118 * sc) {
-          ctx.font = `500 ${statsSize}px ${FONT}`;
-          const candidate = fitText(ctx, statsText, contentW * 0.64);
-          const candW = ctx.measureText(candidate).width;
-          if (candW > 0 && contentW - candW - 8 * sc >= 28 * sc) {
-            statsDrawn = candidate;
+        if (statsText && contentW > 110 * sc) {
+          const cand = fitTextAt(ctx, statsText, 500, metaSize, contentW * 0.62);
+          const candW = measureTextW(ctx, cand, 500, metaSize);
+          if (candW > 0 && metaW + candW + 8 * sc <= contentW) {
+            statsStr = cand;
             statsW = candW;
-            metaMaxW = contentW - candW - 8 * sc;
           }
         }
-        drawText(ctx, metaText, x + padL, top, metaSize, 500, fc(pal.rootMeta), metaMaxW);
-        if (statsDrawn) {
-          drawText(ctx, statsDrawn, x + w - padR - statsW, top + (metaLH - statsSize * 1.32) / 2, statsSize, 500, fc(pal.rootMeta), null);
+        const top = y + vPad + (innerH - blockH) / 2;
+        drawText(ctx, metaStr, x + padL, top, metaSize, 500, fc(pal.rootMeta), null);
+        if (statsStr) {
+          drawText(ctx, statsStr, x + w - padR - statsW, top + (metaLH - metaSize * 1.32) / 2, metaSize, 500, fc(pal.rootMeta), null);
         }
-        drawText(ctx, titleText, x + padL, top + metaLH + gap, titleSize, 600, fc(pal.rootText), contentW);
-      } else if (kind === 'chapter') {
-        let accCol = pal.dotTodo;
-        if (pending) accCol = pal.dotPending;
-        else if (box.isActive) accCol = pal.accent;
-        else if (node.learn_status === 'mastered') accCol = pal.dotMastered;
-        else if (node.learn_status === 'learning') accCol = pal.dotLearning;
-        const barW = Math.max(1.6, 3 * sc);
-        roundRectPath(ctx, x + 0.8 * sc, y + 10 * sc, barW, Math.max(0, h - 20 * sc), barW / 2);
-        ctx.fillStyle = rgba(fc(accCol));
+        drawText(ctx, titleStr, x + padL, top + metaLH + gap, titleSize, 600, fc(pal.rootText), null);
+      } else {
+        // Short card: keep a crisp single-line title.
+        drawText(ctx, titleStr, x + padL, y + (h - titleLH) / 2, titleSize, 600, fc(pal.rootText), null);
+      }
+    } else if (kind === 'chapter') {
+      let accCol = pal.dotTodo;
+      if (pending) accCol = pal.dotPending;
+      else if (box.isActive) accCol = pal.accent;
+      else if (node.learn_status === 'mastered') accCol = pal.dotMastered;
+      else if (node.learn_status === 'learning') accCol = pal.dotLearning;
+      const fAcc = fc(accCol);
+      const barW = globalClamp(3 * sc, 1.6, 3);
+      const barInset = globalClamp(8 * sc, 3, 9);
+      const barH = h - 2 * barInset;
+      if (barH > 2) {
+        roundRectPath(ctx, x + 0.8 * sc, y + barInset, barW, barH, barW / 2);
+        ctx.fillStyle = rgba(fAcc);
         ctx.fill();
+      }
 
-        const overline = boxMetaLabel(box);
-        const pillText = box.directChildren > 0 ? t('sectionsCount', box.directChildren) : '';
-        const pillSize = globalClamp(9.5 * sc, 6.5, 11);
-        let pillStr = '';
-        let pillW = 0;
-        if (pillText) {
-          ctx.font = `500 ${pillSize}px ${FONT}`;
-          pillStr = fitText(ctx, pillText, 64 * sc);
-          pillW = ctx.measureText(pillStr).width + 12 * sc;
+      const metaSize = globalClamp(10 * sc, 6.6, 10);
+      const titleSize = globalClamp(13.5 * sc, 8.4, 13.5);
+      const pillText = box.directChildren > 0 ? t('sectionsCount', box.directChildren) : '';
+      const pillSize = globalClamp(9.5 * sc, 6.4, 9.5);
+      const pillPadX = globalClamp(5 * sc, 2.5, 5);
+      const pillH = globalClamp(16 * sc, 9, 16);
+      let pillStr = '';
+      let pillW = 0;
+      if (pillText) {
+        pillStr = fitTextAt(ctx, pillText, 500, pillSize, 64 * sc);
+        pillW = measureTextW(ctx, pillStr, 500, pillSize) + 2 * pillPadX;
+      }
+      const dotGap = globalClamp(4 * sc, 2, 5);
+      let metaMaxW = contentW - dotD - dotGap;
+      if (pillStr) metaMaxW -= pillW + 4;
+      if (metaMaxW < 12) metaMaxW = 12;
+      const metaStr = fitTextAt(ctx, boxMetaLabel(box), 500, metaSize, metaMaxW);
+      const titleStr = fitTextAt(ctx, titleText, 600, titleSize, contentW);
+      const metaLH = metaSize * 1.32;
+      const titleLH = titleSize * 1.32;
+      const gap = globalClamp(2.5 * sc, 0.8, 4);
+      const blockH = metaLH + gap + titleLH;
+      const hasProgress = box.directChildren > 0 && box.totalLeafCount > 0;
+      const trackH = globalClamp(2.4 * sc, 1.4, 2.4);
+      if (blockH <= innerH) {
+        let progressRoom = 0;
+        let drawProgress = false;
+        if (hasProgress) {
+          progressRoom = trackH + globalClamp(5 * sc, 2, 5);
+          drawProgress = blockH + progressRoom <= innerH;
         }
-        const hasProgress = box.directChildren > 0 && box.totalLeafCount > 0;
-        const topPad = 12 * sc;
-        const bottomReserve = hasProgress ? 19 * sc : 12 * sc;
-        const availH = h - topPad - bottomReserve;
-        const titleSize = globalClamp(13.5 * sc, 8, 16);
-        const metaLH = metaSize * 1.32;
-        const titleLH = titleSize * 1.32;
-        let metaMaxW = contentW - dotD - 5 * sc;
-        if (pillStr) metaMaxW -= pillW + 6 * sc;
-        metaMaxW = Math.max(16 * sc, metaMaxW);
-        const gap = 5 * sc;
-        const blockH = metaLH + gap + titleLH;
-        let top = y + topPad + (availH - blockH) / 2;
-        if (top < y + 6 * sc) top = y + 6 * sc;
-
-        ctx.beginPath();
-        ctx.arc(x + padL + dotD / 2, top + metaLH / 2, dotD / 2, 0, Math.PI * 2);
-        ctx.fillStyle = rgba(fc(dotColor));
-        ctx.fill();
-        drawText(ctx, overline, x + padL + dotD + 5 * sc, top, metaSize, 500, fc(pal.textSecondary), metaMaxW);
+        if (!drawProgress) progressRoom = 0;
+        const top = y + vPad + (innerH - blockH - progressRoom) / 2;
+        const metaX = x + padL;
+        fillCircle(ctx, metaX + dotD / 2, top + metaLH / 2, dotD, fDot);
+        drawText(ctx, metaStr, metaX + dotD + dotGap, top, metaSize, 500, fc(pal.textSecondary), null);
         if (pillStr) {
-          const pillH = 16 * sc;
-          const pillX = x + w - padR - pillW;
           const pillY = top + (metaLH - pillH) / 2;
-          roundRectPath(ctx, pillX, pillY, pillW, pillH, 5 * sc);
+          const pillX = x + w - padR - pillW;
+          roundRectPath(ctx, pillX, pillY, pillW, pillH, globalClamp(5 * sc, 2.5, 5));
           ctx.fillStyle = rgba(fc(pal.controlBg));
           ctx.fill();
-          drawText(ctx, pillStr, pillX + 6 * sc, pillY + (pillH - pillSize * 1.32) / 2, pillSize, 500, fc(pal.textSecondary), null);
+          drawText(ctx, pillStr, pillX + pillPadX, pillY + (pillH - pillSize * 1.32) / 2, pillSize, 500, fc(pal.textSecondary), null);
         }
-        drawText(ctx, titleText, x + padL, top + metaLH + gap, titleSize, 600, fc(box.isActive ? pal.accent : pal.textPrimary), contentW);
-        if (hasProgress) {
+        drawText(ctx, titleStr, x + padL, top + metaLH + gap, titleSize, 600, fc(titleColor), null);
+        if (drawProgress) {
           const ratio = globalClamp(box.masteredCount / Math.max(1, box.totalLeafCount), 0, 1);
           const trackW = contentW;
-          const trackH = Math.max(1.5, 2.5 * sc);
-          const trackY = y + h - 11 * sc;
+          const trackY = y + h - vPad - trackH;
           roundRectPath(ctx, x + padL, trackY, trackW, trackH, trackH / 2);
           ctx.fillStyle = rgba(fc(pal.controlBg));
           ctx.fill();
           if (ratio > 0) {
             roundRectPath(ctx, x + padL, trackY, trackW * ratio, trackH, trackH / 2);
-            ctx.fillStyle = rgba(fc(accCol));
+            ctx.fillStyle = rgba(fAcc);
             ctx.fill();
           }
         }
-      } else if (kind === 'section') {
-        const parts = [t('sectionOverline')];
-        if (!pending && node.gen_status === 'done') parts.push(t('alreadyCompiled'));
+      } else {
+        // Compact single row: status dot + title.
+        const titleStr1 = fitTextAt(ctx, titleText, 600, titleSize, contentW - dotD - dotGap);
+        fillCircle(ctx, x + padL + dotD / 2, y + h / 2, dotD, fDot);
+        drawText(ctx, titleStr1, x + padL + dotD + dotGap, y + (h - titleLH) / 2, titleSize, 600, fc(titleColor), null);
+      }
+    } else if (kind === 'section') {
+      const titleSize = globalClamp(12.5 * sc, 8, 12.5);
+      const dotGap = globalClamp(4 * sc, 2, 5);
+      let maxW = contentW - dotD - dotGap;
+      let tailStr = '';
+      let tailW = 0;
+      let tailSize = 0;
+      if (w >= 96) {
+        const parts = [];
         if (box.forkCount > 0) parts.push('⎇' + box.forkCount);
         if (box.exerciseCount > 0) parts.push('✎' + box.exerciseCount);
-        const titleSize = globalClamp(13 * sc, 8, 15.5);
-        const metaLH = metaSize * 1.32;
-        const titleLH = titleSize * 1.32;
-        const gap = 5 * sc;
-        const blockH = metaLH + gap + titleLH;
-        const top = y + (h - blockH) / 2;
-        ctx.beginPath();
-        ctx.arc(x + padL + dotD / 2, top + metaLH / 2, dotD / 2, 0, Math.PI * 2);
-        ctx.fillStyle = rgba(fc(dotColor));
-        ctx.fill();
-        drawText(ctx, parts.join(' · '), x + padL + dotD + 5 * sc, top, metaSize, 500, fc(pal.textTertiary), contentW - dotD - 5 * sc);
-        drawText(ctx, titleText, x + padL, top + metaLH + gap, titleSize, 500, fc(box.isActive ? pal.accent : pal.textPrimary), contentW);
-      } else {
-        // Fork branch: clean solid surface with neutral ⎇ meta.
-        const metaText = '⎇ ' + t('forkBranch');
-        const titleSize = globalClamp(12.5 * sc, 8, 15);
-        const metaLH = metaSize * 1.32;
-        const titleLH = titleSize * 1.32;
-        const gap = 4 * sc;
-        const blockH = metaLH + gap + titleLH;
-        const top = y + (h - blockH) / 2;
-        ctx.beginPath();
-        ctx.arc(x + padL + dotD / 2, top + metaLH / 2, dotD / 2, 0, Math.PI * 2);
-        ctx.fillStyle = rgba(fc(dotColor));
-        ctx.fill();
-        drawText(ctx, metaText, x + padL + dotD + 5 * sc, top, metaSize, 500, fc(pal.textSecondary), contentW - dotD - 5 * sc);
-        drawText(ctx, titleText, x + padL, top + metaLH + gap, titleSize, 500, fc(box.isActive ? pal.accent : pal.textPrimary), contentW);
+        if (parts.length) {
+          tailSize = globalClamp(9.5 * sc, 7, 9.5);
+          const cand = fitTextAt(ctx, parts.join(' '), 500, tailSize, contentW * 0.45);
+          const candW = measureTextW(ctx, cand, 500, tailSize);
+          if (maxW - candW - 5 >= 34 * sc) {
+            tailStr = cand;
+            tailW = candW;
+            maxW -= candW + 5;
+          }
+        }
       }
+      const titleStr = fitTextAt(ctx, titleText, 500, titleSize, maxW);
+      const titleLH = titleSize * 1.32;
+      fillCircle(ctx, x + padL + dotD / 2, y + h / 2, dotD, fDot);
+      drawText(ctx, titleStr, x + padL + dotD + dotGap, y + (h - titleLH) / 2, titleSize, 500, fc(titleColor), null);
+      if (tailStr) {
+        drawText(ctx, tailStr, x + w - padR - tailW, y + (h - tailSize * 1.32) / 2, tailSize, 500, fc(pal.textTertiary), null);
+      }
+    } else {
+      // Fork branch: clean solid surface with neutral dot.
+      const titleSize = globalClamp(12 * sc, 8, 12);
+      const dotGap = globalClamp(4 * sc, 2, 5);
+      const titleStr = fitTextAt(ctx, titleText, 500, titleSize, contentW - dotD - dotGap);
+      const titleLH = titleSize * 1.32;
+      fillCircle(ctx, x + padL + dotD / 2, y + h / 2, dotD, fDot);
+      drawText(ctx, titleStr, x + padL + dotD + dotGap, y + (h - titleLH) / 2, titleSize, 500, fc(titleColor), null);
     }
     ctx.restore();
 
@@ -1185,6 +1639,7 @@
       RT.lastCardKey = key;
       card.innerHTML = buildCardHTML(node, box, interactive);
       card.classList.toggle('interactive', interactive);
+      card.classList.remove('dragging');
     }
     let left = pn.x - CARD_WIDTH / 2;
     if (w > 0 && left + CARD_WIDTH > w - 16) left = w - CARD_WIDTH - 16;
@@ -1463,11 +1918,14 @@
     c.tx = box.pos.x;
     c.ty = box.pos.y;
     c.tz = box.pos.z;
+    const fit = zoomFitDist();
     const curDist = c.dist;
-    let next = Math.min(curDist * 0.62, 940);
-    if (curDist < 360) next = curDist;
-    else if (next < 360) next = 360;
-    c.dist = clampDist(next);
+    let next = curDist;
+    // Pull in to a comfortable reading distance (~135% of the fitted view) without ever
+    // jumping past the relative zoom limits.
+    const comfort = fit / 1.35;
+    if (curDist > comfort * 1.05) next = comfort;
+    c.dist = clampZoomDist(next, fit);
     RT.velYaw = 0;
     RT.velPitch = 0;
   }
@@ -1540,6 +1998,171 @@
     RT.lastClick = null;
   }
 
+  // Shared drag state machine used by the canvas and the interactive detail card overlay.
+  // Motion is tracked in client coordinates so a card that follows its node under the camera
+  // never feeds its own movement back into the orbit delta.
+  function beginPointerDrag(e, el, allowClick) {
+    const button = e.button == null ? 0 : e.button;
+    const pan = button === 1 || button === 2 || e.shiftKey;
+    if (state.tree3DHoverId) state.tree3DHoverId = '';
+    const c = camState();
+    RT.velYaw = 0;
+    RT.velPitch = 0;
+    try { if (el && el.setPointerCapture) el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    let drag;
+    if (pan) {
+      if (RT.curInit && RT.cursor) {
+        c.tx = RT.cursor.target.x;
+        c.ty = RT.cursor.target.y;
+        c.tz = RT.cursor.target.z;
+      }
+      drag = {
+        pointerId: e.pointerId, el: el, allowClick: allowClick, pan: true, moved: false,
+        startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY,
+      };
+    } else {
+      let startYaw, startPitch;
+      if (RT.curInit && RT.cursor) {
+        if (state.tree3DOrbit) {
+          // Bake the orbiting yaw into the goal so the drag edits from here and auto-orbit
+          // pauses immediately while the pointer is held.
+          RT.cursor.yaw = wrapRad(RT.cursor.yaw);
+          c.yaw = RT.cursor.yaw;
+          c.pitch = RT.cursor.pitch;
+        }
+        startYaw = RT.cursor.yaw;
+        startPitch = RT.cursor.pitch;
+      } else {
+        const goal = goalCamera();
+        startYaw = goal.yaw;
+        startPitch = goal.pitch;
+      }
+      drag = {
+        pointerId: e.pointerId, el: el, allowClick: allowClick, pan: false, moved: false,
+        startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY,
+        startYaw: startYaw, startPitch: startPitch,
+        lastMoveAt: 0, lastMoveYaw: startYaw, lastMovePitch: startPitch,
+      };
+    }
+    RT.drag = drag;
+    return drag;
+  }
+
+  function movePointerDrag(e) {
+    const drag = RT.drag;
+    if (!drag || drag.pointerId !== e.pointerId) return false;
+    const x = e.clientX, y = e.clientY;
+    const dx = x - drag.startX;
+    const dy = y - drag.startY;
+    if (!drag.moved && dx * dx + dy * dy > 16) {
+      drag.moved = true;
+      if (state.tree3DHoverId) state.tree3DHoverId = '';
+      if (drag.el) drag.el.classList.add('dragging');
+    }
+    if (!drag.moved) return true;
+    if (drag.pan) {
+      panByPixels(x - drag.lastX, y - drag.lastY);
+      drag.lastX = x;
+      drag.lastY = y;
+      kick();
+      return true;
+    }
+    const yaw = drag.startYaw - dx * ORBIT_YAW_GAIN;
+    const pitch = clampPitch(drag.startPitch + dy * ORBIT_PITCH_GAIN);
+    const c = camState();
+    c.yaw = yaw;
+    c.pitch = pitch;
+    if (RT.curInit && RT.cursor) {
+      RT.cursor.yaw = yaw;
+      RT.cursor.pitch = pitch;
+    }
+    const now = performance.now();
+    if (drag.lastMoveAt) {
+      const dtS = (now - drag.lastMoveAt) / 1000;
+      if (dtS > 0.0005 && dtS < 0.25) {
+        RT.velYaw = globalClamp((yaw - drag.lastMoveYaw) / dtS, -MAX_YAW_VEL, MAX_YAW_VEL);
+        RT.velPitch = globalClamp((pitch - drag.lastMovePitch) / dtS, -MAX_PITCH_VEL, MAX_PITCH_VEL);
+      }
+    }
+    drag.lastMoveAt = now;
+    drag.lastMoveYaw = yaw;
+    drag.lastMovePitch = pitch;
+    kick();
+    return true;
+  }
+
+  function endPointerDrag(e, cancelled, local) {
+    const drag = RT.drag;
+    if (!drag || drag.pointerId !== e.pointerId) return false;
+    RT.drag = null;
+    const el = drag.el;
+    if (el) {
+      el.classList.remove('dragging');
+      try {
+        if (el.hasPointerCapture && el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      } catch (err) { /* ignore */ }
+    }
+    if (cancelled) {
+      RT.velYaw = 0;
+      RT.velPitch = 0;
+      kick();
+      return true;
+    }
+    if (RT.suppressClick) {
+      if (RT.pointers.size === 0) RT.suppressClick = false;
+      kick();
+      return true;
+    }
+    if (drag.moved) {
+      if (drag.pan || state.tree3DOrbit || !drag.lastMoveAt) {
+        RT.velYaw = 0;
+        RT.velPitch = 0;
+      }
+      kick();
+      return true;
+    }
+    if (drag.pan) return true;
+    if (!drag.allowClick) {
+      kick();
+      return true;
+    }
+    RT.velYaw = 0;
+    RT.velPitch = 0;
+    if (local) handleClickAt(local.x, local.y);
+    kick();
+    return true;
+  }
+
+  function attachCardEvents(card) {
+    if (!card) return;
+    const on = (el, type, fn, opts) => {
+      el.addEventListener(type, fn, opts);
+      RT.disposers.push(() => el.removeEventListener(type, fn, opts));
+    };
+    on(card, 'contextmenu', (e) => e.preventDefault());
+    on(card, 'pointerdown', (e) => {
+      // Buttons inside the detail card keep their own clicks; dragging anywhere else on the
+      // card body orbits / pans the 3D camera instead of being swallowed by the overlay.
+      if (e.target && e.target.closest && e.target.closest('button, a, input, select, textarea, [data-action]')) return;
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+      if (e.button === 2) e.preventDefault();
+      e.stopPropagation();
+      beginPointerDrag(e, card, false);
+      kick();
+    });
+    on(card, 'pointermove', (e) => {
+      if (RT.drag && RT.drag.el === card) movePointerDrag(e);
+    });
+    const end = (e, cancelled) => {
+      if (RT.drag && RT.drag.el === card) {
+        e.stopPropagation();
+        endPointerDrag(e, cancelled, null);
+      }
+    };
+    on(card, 'pointerup', (e) => end(e, false));
+    on(card, 'pointercancel', (e) => end(e, true));
+  }
+
   function attachCanvasEvents(canvas) {
     const on = (el, type, fn, opts) => {
       el.addEventListener(type, fn, opts);
@@ -1577,43 +2200,7 @@
         return;
       }
       if (RT.pinch) return;
-      const pan = e.button === 1 || e.button === 2 || e.shiftKey;
-      const c = camState();
-      RT.velYaw = 0;
-      RT.velPitch = 0;
-      if (pan) {
-        if (RT.curInit && RT.cursor) {
-          c.tx = RT.cursor.target.x;
-          c.ty = RT.cursor.target.y;
-          c.tz = RT.cursor.target.z;
-        }
-        RT.drag = {
-          pointerId: e.pointerId, pan: true, moved: false,
-          startX: p.x, startY: p.y, lastX: p.x, lastY: p.y,
-        };
-      } else {
-        let startYaw, startPitch;
-        if (RT.curInit && RT.cursor) {
-          if (state.tree3DOrbit) {
-            // Bake the orbiting yaw into the goal so the drag edits from here.
-            RT.cursor.yaw = wrapRad(RT.cursor.yaw);
-            c.yaw = RT.cursor.yaw;
-            c.pitch = RT.cursor.pitch;
-          }
-          startYaw = RT.cursor.yaw;
-          startPitch = RT.cursor.pitch;
-        } else {
-          const goal = goalCamera();
-          startYaw = goal.yaw;
-          startPitch = goal.pitch;
-        }
-        RT.drag = {
-          pointerId: e.pointerId, pan: false, moved: false,
-          startX: p.x, startY: p.y, lastX: p.x, lastY: p.y,
-          startYaw: startYaw, startPitch: startPitch,
-          lastMoveAt: 0, lastMoveYaw: startYaw, lastMovePitch: startPitch,
-        };
-      }
+      beginPointerDrag(e, canvas, true);
       kick();
     });
 
@@ -1628,7 +2215,7 @@
         if (dist > 0.01 && RT.pinch.dist > 0.01) {
           const scale = dist / RT.pinch.dist;
           const c = camState();
-          c.dist = clampDist(c.dist / scale);
+          c.dist = clampZoomDist(c.dist / scale, zoomFitDist());
           RT.pinch.dist = dist;
           RT.pinch.x = (pts[0].x + pts[1].x) / 2;
           RT.pinch.y = (pts[0].y + pts[1].y) / 2;
@@ -1636,54 +2223,15 @@
         }
         return;
       }
-      const drag = RT.drag;
-      if (!drag || drag.pointerId !== e.pointerId) {
-        if (!RT.pinch && e.pointerType !== 'touch' && !state.tree3DOrbit) {
-          updateHoverFromPoint(p);
-        }
-        return;
+      if (movePointerDrag(e)) return;
+      if (!RT.pinch && e.pointerType !== 'touch' && !state.tree3DOrbit) {
+        updateHoverFromPoint(p);
       }
-      const dx = p.x - drag.startX;
-      const dy = p.y - drag.startY;
-      if (!drag.moved && dx * dx + dy * dy > 16) {
-        drag.moved = true;
-        if (state.tree3DHoverId) state.tree3DHoverId = '';
-        canvas.classList.add('dragging');
-      }
-      if (!drag.moved) return;
-      if (drag.pan) {
-        panByPixels(p.x - drag.lastX, p.y - drag.lastY);
-        drag.lastX = p.x;
-        drag.lastY = p.y;
-        kick();
-        return;
-      }
-      const yaw = drag.startYaw - dx * ORBIT_YAW_GAIN;
-      const pitch = clampPitch(drag.startPitch + dy * ORBIT_PITCH_GAIN);
-      const c = camState();
-      c.yaw = yaw;
-      c.pitch = pitch;
-      if (RT.curInit && RT.cursor) {
-        RT.cursor.yaw = yaw;
-        RT.cursor.pitch = pitch;
-      }
-      const now = performance.now();
-      if (drag.lastMoveAt) {
-        const dtS = (now - drag.lastMoveAt) / 1000;
-        if (dtS > 0.0005 && dtS < 0.25) {
-          RT.velYaw = globalClamp((yaw - drag.lastMoveYaw) / dtS, -MAX_YAW_VEL, MAX_YAW_VEL);
-          RT.velPitch = globalClamp((pitch - drag.lastMovePitch) / dtS, -MAX_PITCH_VEL, MAX_PITCH_VEL);
-        }
-      }
-      drag.lastMoveAt = now;
-      drag.lastMoveYaw = yaw;
-      drag.lastMovePitch = pitch;
-      kick();
     });
 
     const endPointer = (e, cancelled) => {
-      const p = localPoint(e);
-      const hadPointer = RT.pointers.delete(e.pointerId);
+      const local = localPoint(e);
+      RT.pointers.delete(e.pointerId);
       try {
         if (canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
           canvas.releasePointerCapture(e.pointerId);
@@ -1693,37 +2241,7 @@
         if (RT.pointers.size < 2) RT.pinch = null;
         return;
       }
-      const drag = RT.drag;
-      if (drag && drag.pointerId === e.pointerId) {
-        RT.drag = null;
-        canvas.classList.remove('dragging');
-        if (cancelled) {
-          RT.velYaw = 0;
-          RT.velPitch = 0;
-          RT.suppressClick = false;
-          kick();
-          return;
-        }
-        if (RT.suppressClick) {
-          if (RT.pointers.size === 0) RT.suppressClick = false;
-          kick();
-          return;
-        }
-        if (drag.moved) {
-          if (drag.pan || state.tree3DOrbit || !drag.lastMoveAt) {
-            RT.velYaw = 0;
-            RT.velPitch = 0;
-          }
-          kick();
-          return;
-        }
-        if (drag.pan) return;
-        RT.velYaw = 0;
-        RT.velPitch = 0;
-        handleClickAt(p.x, p.y);
-        kick();
-        return;
-      }
+      if (endPointerDrag(e, cancelled, local)) return;
       if (RT.pointers.size === 0 && RT.suppressClick) {
         RT.suppressClick = false;
         kick();
@@ -1747,7 +2265,7 @@
       if (state.tree3DHoverId) state.tree3DHoverId = '';
       const c = camState();
       const factor = Math.exp(e.deltaY * 0.0012);
-      c.dist = clampDist(c.dist * factor);
+      c.dist = clampZoomDist(c.dist * factor, zoomFitDist());
       kick();
     }, { passive: false });
 
@@ -1807,6 +2325,7 @@
     RT.cursor = RT.curInit && RT.cursor ? normalizeCamera(RT.cursor) : null;
 
     attachCanvasEvents(canvas);
+    attachCardEvents(RT.card);
 
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(() => kick());
@@ -1843,7 +2362,7 @@
     const c = camState();
     c.yaw = DEFAULT_YAW;
     c.pitch = DEFAULT_PITCH;
-    c.dist = 1200;
+    c.dist = DEFAULT_DIST;
     c.tx = 0;
     c.ty = 0;
     c.tz = 0;
@@ -1878,8 +2397,10 @@
       kick();
       return;
     }
-    if (RT.cursor && RT.curInit) RT.cursor.yaw = wrapRad(RT.cursor.yaw);
-    applyFit(DEFAULT_YAW, DEFAULT_PITCH, !(RT.curInit && RT.cursor), layout);
+    // Snap straight to the fitted default view so reset lands exactly at 100%.
+    applyFit(DEFAULT_YAW, DEFAULT_PITCH, true, layout);
+    state.tree3DDetailId = '';
+    RT.lastClick = null;
     kick();
   };
 
@@ -1905,7 +2426,7 @@
   T3D.zoomBy = function (factor) {
     if (!(factor > 0)) return;
     const c = camState();
-    c.dist = clampDist(c.dist / factor);
+    c.dist = clampZoomDist(c.dist / factor, zoomFitDist());
     kick();
   };
 
@@ -1921,6 +2442,7 @@
   };
   T3D.computeLayout = computeLayout3D;
   T3D.project = projectLayout;
+  T3D.fitCamera = fitCamera3D;
   T3D.isMounted = function () {
     return !!(RT.canvas && RT.canvas.isConnected);
   };

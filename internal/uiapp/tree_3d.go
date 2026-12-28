@@ -35,6 +35,22 @@ var (
 	tree3DForkEdge    = s.LightDark(s.Hex("#B4B4BE"), s.Hex("#4A4A55"))
 )
 
+const tree3DHoverCardWidth float32 = 268
+
+// tree3DHoverCardStyle is the compact 3D hover / detail card surface.
+var tree3DHoverCardStyle = s.Of(
+	s.Position(s.Absolute),
+	s.Width(tree3DHoverCardWidth),
+	s.Padding(12),
+	s.Gap(6),
+	s.Radius(10),
+	s.Background(macElevatedBg),
+	s.BorderWidth(1),
+	s.BorderColor(macSeparator),
+	s.Shadow(hoverCardShadow),
+	s.ZIndex(20),
+)
+
 type tree3DAppear struct {
 	from  tree.Vec3
 	start time.Time
@@ -61,6 +77,21 @@ type tree3DViewState struct {
 
 	anchorOn                      bool
 	anchorX, anchorTop, anchorBot float32
+
+	// Pointer drag state lives on the App (not the canvas closure) so it survives view
+	// remounts and is shared by the canvas and the interactive detail card overlay.
+	dragging    bool
+	dragPan     bool
+	dragMoved   bool
+	pressX      float32
+	pressY      float32
+	lastX       float32
+	lastY       float32
+	startYaw    float32
+	startPitch  float32
+	lastMoveAt  time.Time
+	lastMoveYaw float32
+	lastMovePit float32
 }
 
 func clampFloat32(v, lo, hi float32) float32 {
@@ -267,38 +298,33 @@ func (a *App) ResetTree3DView() {
 	a.Tree3DTargetX.Set(cam.Target.X)
 	a.Tree3DTargetY.Set(cam.Target.Y)
 	a.Tree3DTargetZ.Set(cam.Target.Z)
-	if !st.curInit {
-		st.cur = cam
-		st.curInit = true
-	}
+	// Snap the rendered camera so "重置视角" lands exactly on the fitted view.
+	st.cur = cam
+	st.curInit = true
+	st.velYaw, st.velPitch = 0, 0
+	st.dragging, st.dragPan, st.dragMoved = false, false, false
 	a.StatusMessage.Set(i18n.T("已重置 3D 视角"))
 }
 
-// zoomTree3DBy changes the camera distance by factor (>1 zooms in).
+// zoomTree3DBy changes the camera distance by factor (>1 zooms in), clamped to the
+// 40%–220% relative zoom range around the fitted view.
 func (a *App) zoomTree3DBy(factor float32) {
 	if factor <= 0 {
 		return
 	}
-	dist := tree.ClampDist3D(a.Tree3DDist.Peek() / factor)
+	dist := tree.ClampZoomDist3D(a.Tree3DDist.Peek()/factor, a.tree3DFitDist())
 	a.Tree3DDist.Set(dist)
 }
 
+func (a *App) tree3DFitDist() float32 {
+	if base := a.tree3D.fitDist; base > 0 {
+		return base
+	}
+	return 1200
+}
+
 func (a *App) tree3DZoomPercentFor(dist float32) int {
-	if dist <= 0 {
-		return 100
-	}
-	base := a.tree3D.fitDist
-	if base <= 0 {
-		base = 1200
-	}
-	p := int(math.Round(float64(base / dist * 100)))
-	if p < 1 {
-		p = 1
-	}
-	if p > 999 {
-		p = 999
-	}
-	return p
+	return tree.ZoomPercent3D(dist, a.tree3DFitDist())
 }
 
 func (a *App) tree3DPanByPixels(dx, dy float32) {
@@ -324,7 +350,9 @@ func (a *App) tree3DPanByPixels(dx, dy float32) {
 	}
 }
 
-// tree3DFlyTo smoothly moves the camera target onto nodeID and pulls the camera closer.
+// tree3DFlyTo smoothly moves the camera target onto nodeID and pulls the camera closer to a
+// comfortable reading distance (~135% of the fitted view) without ever jumping past the
+// relative zoom limits.
 func (a *App) tree3DFlyTo(nodeID string) {
 	layout := a.ComputeTree3DLayout()
 	box, ok := layout.ByID[nodeID]
@@ -334,17 +362,13 @@ func (a *App) tree3DFlyTo(nodeID string) {
 	a.Tree3DTargetX.Set(box.Pos.X)
 	a.Tree3DTargetY.Set(box.Pos.Y)
 	a.Tree3DTargetZ.Set(box.Pos.Z)
+	fit := a.tree3DFitDist()
 	cur := a.Tree3DDist.Peek()
-	next := cur * 0.62
-	if next > 940 {
-		next = 940
+	next := cur
+	if comfort := fit / 1.35; cur > comfort*1.05 {
+		next = comfort
 	}
-	if cur < 360 {
-		next = cur
-	} else if next < 360 {
-		next = 360
-	}
-	a.Tree3DDist.Set(tree.ClampDist3D(next))
+	a.Tree3DDist.Set(tree.ClampZoomDist3D(next, fit))
 	a.tree3D.velYaw, a.tree3D.velPitch = 0, 0
 }
 
@@ -362,6 +386,120 @@ func (a *App) centerActiveNode3D() {
 	a.Tree3DTargetY.Set(box.Pos.Y)
 	a.Tree3DTargetZ.Set(box.Pos.Z)
 	a.StatusMessage.Set(i18n.Tf("已居中定位：%s", cleanDisplayTitle(box.Node.Title)))
+}
+
+// handleTree3DPointer implements orbit / pan / zoom-click pointer interaction for the 3D
+// canvas. The same handler is attached to the interactive detail card (with allowClick=false)
+// so dragging anywhere over the 3D view rotates the camera instead of being swallowed by the
+// overlay card.
+func (a *App) handleTree3DPointer(ev ui.PointerEvent, allowClick bool) {
+	st := &a.tree3D
+	switch ev.Kind {
+	case ui.PointerPress:
+		if ev.Button != 0 && ev.Button != 1 {
+			return
+		}
+		if a.TreeHoverNodeID.Peek() != "" {
+			a.TreeHoverNodeID.Set("")
+		}
+		st.dragPan = ev.Button == 1 || ev.Mods&ui.Shift != 0
+		st.dragging = true
+		st.dragMoved = false
+		// Track drag motion in window coordinates rather than element-local ones: a drag
+		// may start on the interactive detail card, which follows the projected node while
+		// the camera orbits, so its local coordinate frame itself moves mid-drag.
+		st.pressX, st.pressY = ev.Window.X, ev.Window.Y
+		st.lastX, st.lastY = ev.Window.X, ev.Window.Y
+		st.velYaw, st.velPitch = 0, 0
+		st.lastMoveAt = time.Time{}
+		if st.dragPan {
+			if st.curInit {
+				a.Tree3DTargetX.Set(st.cur.Target.X)
+				a.Tree3DTargetY.Set(st.cur.Target.Y)
+				a.Tree3DTargetZ.Set(st.cur.Target.Z)
+			}
+		} else {
+			if st.curInit {
+				if a.Tree3DOrbit.Peek() {
+					// Bake the orbiting yaw into the goal so the drag edits from here and
+					// auto-orbit pauses immediately while the pointer is held.
+					st.cur.Yaw = wrapRad(st.cur.Yaw)
+					a.Tree3DYaw.Set(st.cur.Yaw)
+					a.Tree3DPitch.Set(st.cur.Pitch)
+				}
+				st.startYaw, st.startPitch = st.cur.Yaw, st.cur.Pitch
+			} else {
+				goal := a.tree3DGoalCamera()
+				st.startYaw, st.startPitch = goal.Yaw, goal.Pitch
+			}
+			st.lastMoveYaw, st.lastMovePit = st.startYaw, st.startPitch
+		}
+
+	case ui.PointerMove:
+		if !st.dragging {
+			return
+		}
+		dx := ev.Window.X - st.pressX
+		dy := ev.Window.Y - st.pressY
+		if !st.dragMoved && dx*dx+dy*dy > 16 {
+			st.dragMoved = true
+			if a.TreeHoverNodeID.Peek() != "" {
+				a.TreeHoverNodeID.Set("")
+			}
+		}
+		if !st.dragMoved {
+			return
+		}
+		if st.dragPan {
+			a.tree3DPanByPixels(ev.Window.X-st.lastX, ev.Window.Y-st.lastY)
+			st.lastX, st.lastY = ev.Window.X, ev.Window.Y
+			return
+		}
+		yaw := st.startYaw - dx*tree3DOrbitYawGain
+		pitch := tree.ClampPitch3D(st.startPitch + dy*tree3DOrbitPitchGain)
+		a.Tree3DYaw.Set(yaw)
+		a.Tree3DPitch.Set(pitch)
+		if st.curInit {
+			st.cur.Yaw = yaw
+			st.cur.Pitch = pitch
+		}
+		now := tree3DNow()
+		if !st.lastMoveAt.IsZero() {
+			if dtS := float32(now.Sub(st.lastMoveAt).Seconds()); dtS > 0.0005 && dtS < 0.25 {
+				st.velYaw = clampFloat32((yaw-st.lastMoveYaw)/dtS, -tree3DOrbitMaxYawVel, tree3DOrbitMaxYawVel)
+				st.velPitch = clampFloat32((pitch-st.lastMovePit)/dtS, -tree3DOrbitMaxPitVel, tree3DOrbitMaxPitVel)
+			}
+		}
+		st.lastMoveAt = now
+		st.lastMoveYaw, st.lastMovePit = yaw, pitch
+
+	case ui.PointerRelease:
+		if !st.dragging {
+			return
+		}
+		moved := st.dragMoved
+		wasPan := st.dragPan
+		st.dragging = false
+		st.dragMoved = false
+		st.dragPan = false
+		if moved {
+			if wasPan || a.Tree3DOrbit.Peek() || st.lastMoveAt.IsZero() {
+				st.velYaw, st.velPitch = 0, 0
+			}
+			return
+		}
+		if wasPan || !allowClick {
+			return
+		}
+		st.velYaw, st.velPitch = 0, 0
+		a.tree3DHandleClick(ev.X, ev.Y, ev.Clicks)
+
+	case ui.PointerCancel:
+		st.dragging = false
+		st.dragMoved = false
+		st.dragPan = false
+		st.velYaw, st.velPitch = 0, 0
+	}
 }
 
 func (a *App) tree3DHandleClick(x, y float32, clicks int) {
@@ -468,11 +606,10 @@ func (a *App) renderTree3DCard() {
 			}
 
 			w, h := a.canvasSize()
-			const cardW float32 = 296
 			const gap float32 = 8
-			x := anc.x - cardW/2
-			if w > 0 && x+cardW > w-16 {
-				x = w - cardW - 16
+			x := anc.x - tree3DHoverCardWidth/2
+			if w > 0 && x+tree3DHoverCardWidth > w-16 {
+				x = w - tree3DHoverCardWidth - 16
 			}
 			if x < 16 {
 				x = 16
@@ -490,61 +627,67 @@ func (a *App) renderTree3DCard() {
 				dotColor = macFallbackDot
 			}
 
-			card := ui.Column().Style(treeHoverCardStyle, s.Left(x), verticalAttr)
-			if !anc.detail {
+			card := ui.Column().Style(tree3DHoverCardStyle, s.Left(x), verticalAttr)
+			if anc.detail {
+				// Dragging on the card body orbits/pans the 3D camera; nested buttons still
+				// receive their own presses because they are separate click targets.
+				card.OnPointer(func(ev ui.PointerEvent) {
+					a.handleTree3DPointer(ev, false)
+				})
+			} else {
 				card.IgnoreInput(true)
 			}
 			card.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Box().Style(statusDotBaseStyle, s.Background(dotColor))
 					ui.Text(tree3DBoxMetaLabel(box)).Style(
-						s.FontSize(12),
+						s.FontSize(11),
 						s.FontWeight(s.Weight(400)),
 						s.TextColor(macTextSecondary),
 						s.Grow(1),
 						s.SingleLine(true),
 					)
 					if status := nodeGenStatusLabel(node); status != "" && node.Kind != model.NodeKindFork && !isPending {
-						ui.Text(status).Style(s.FontSize(11), s.FontWeight(s.Weight(400)), s.TextColor(macTextTertiary), s.NoShrink(true))
+						ui.Text(status).Style(s.FontSize(10.5), s.FontWeight(s.Weight(400)), s.TextColor(macTextTertiary), s.NoShrink(true))
 					}
 				})
 
 				ui.Text(cleanDisplayTitle(node.Title)).Style(
-					s.FontSize(14),
+					s.FontSize(13.5),
 					s.FontWeight(s.Semibold),
 					s.TextColor(macTextPrimary),
-					s.LineHeight(1.4),
+					s.LineHeight(1.35),
 					s.MaxLines(2),
 				)
 
 				if summary := effectiveNodeSummary(nodes, node); strings.TrimSpace(summary) != "" {
 					ui.Text(summary).Style(
-						s.FontSize(13),
+						s.FontSize(12),
 						s.TextColor(macTextSecondary),
-						s.LineHeight(1.6),
-						s.MaxLines(4),
+						s.LineHeight(1.5),
+						s.MaxLines(3),
 					)
 				} else if strings.TrimSpace(node.QuoteText) != "" {
 					ui.Text(i18n.Tf("引用：%s", truncateRunes(node.QuoteText, 80))).Style(
-						s.FontSize(13),
+						s.FontSize(12),
 						s.TextColor(macTextSecondary),
-						s.LineHeight(1.6),
-						s.MaxLines(3),
+						s.LineHeight(1.5),
+						s.MaxLines(2),
 					)
 				}
 
-				ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Center), s.Wrap(true)).Children(func() {
-					ui.Text(learnStatusLabel(node.LearnStatus)).Style(s.FontSize(12), s.TextColor(macTextTertiary), s.NoShrink(true))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Text(learnStatusLabel(node.LearnStatus)).Style(s.FontSize(11), s.TextColor(macTextTertiary), s.NoShrink(true))
 					if box.ForkCount > 0 {
-						ui.Text(i18n.Tf("分支 %d", box.ForkCount)).Style(s.FontSize(12), s.TextColor(macTextTertiary), s.NoShrink(true))
+						ui.Text(i18n.Tf("分支 %d", box.ForkCount)).Style(s.FontSize(11), s.TextColor(macTextTertiary), s.NoShrink(true))
 					}
 					if box.ExerciseCount > 0 {
-						ui.Text(i18n.Tf("习题 %d", box.ExerciseCount)).Style(s.FontSize(12), s.TextColor(macTextTertiary), s.NoShrink(true))
+						ui.Text(i18n.Tf("习题 %d", box.ExerciseCount)).Style(s.FontSize(11), s.TextColor(macTextTertiary), s.NoShrink(true))
 					}
 				})
 
 				if anc.detail {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.Button(i18n.T("进入研读")).Style(btnSecondaryStyle).OnClick(func() {
 							a.ViewMode.Set(ViewModeStudy)
 						})
@@ -643,9 +786,10 @@ func resolveTree3DPalette(p *ui.Painter) tree3DPalette {
 
 func tree3DFade(c, bg s.Color, fog, alpha float32) s.Color {
 	if fog > 0 {
-		f := fog * 0.55
-		if f > 0.55 {
-			f = 0.55
+		// Keep atmospheric attenuation gentle so distant cards stay crisp and readable.
+		f := fog * 0.36
+		if f > 0.36 {
+			f = 0.36
 		}
 		c = c.Mix(bg, f)
 	}
@@ -773,12 +917,12 @@ func drawTree3DCard(p *ui.Painter, pn tree.ProjectedNode, ox, oy float32, pal tr
 	fade := func(c s.Color, a float32) s.Color { return tree3DFade(c, pal.bg, fog, a) }
 
 	isPending := box.Node.IsFallbackNode || box.Node.GenStatus == model.GenStatusFailed
-	radius := float32(9) * sc
+	radius := 8 * sc
 	if kind == model.NodeKindRoot {
 		radius = 10 * sc
 	}
-	if radius < 2.5 {
-		radius = 2.5
+	if radius < 2.2 {
+		radius = 2.2
 	}
 	if maxR := rect.H * 0.34; radius > maxR {
 		radius = maxR
@@ -787,22 +931,19 @@ func drawTree3DCard(p *ui.Painter, pn tree.ProjectedNode, ox, oy float32, pal tr
 	// Soft elevation: active glow, hover lift, root anchor, quiet default.
 	switch {
 	case box.IsActive:
-		p.Shadow(rect, radius, 0, 2.5*sc, 13*sc, 0, fade(pal.accentGlow, alpha))
-		p.Shadow(rect, radius, 0, 3*sc, 12*sc, 0, fade(pal.cardShadow, alpha))
+		p.Shadow(rect, radius, 0, 2.2*sc, 11*sc, 0, fade(pal.accentGlow, alpha))
+		p.Shadow(rect, radius, 0, 2.4*sc, 10*sc, 0, fade(pal.cardShadow, alpha))
 	case hovered:
-		p.Shadow(rect, radius, 0, 3*sc, 12*sc, 0, fade(pal.hoverShadow, alpha))
+		p.Shadow(rect, radius, 0, 2.4*sc, 10*sc, 0, fade(pal.hoverShadow, alpha))
 	case kind == model.NodeKindRoot:
-		p.Shadow(rect, radius, 0, 3*sc, 12*sc, 0, fade(pal.rootShadow, alpha))
+		p.Shadow(rect, radius, 0, 2.4*sc, 10*sc, 0, fade(pal.rootShadow, alpha))
 	default:
-		p.Shadow(rect, radius, 0, 1.6*sc, 7*sc, 0, fade(pal.cardShadow, alpha))
+		p.Shadow(rect, radius, 0, 1.2*sc, 5.5*sc, 0, fade(pal.cardShadow, alpha))
 	}
 
 	fill := pal.card
-	switch kind {
-	case model.NodeKindRoot:
+	if kind == model.NodeKindRoot {
 		fill = pal.rootBg
-	case model.NodeKindFork, model.NodeKindChapter, model.NodeKindSection:
-		fill = pal.card
 	}
 	p.Fill(rect, fade(fill, alpha), radius)
 
@@ -825,20 +966,25 @@ func drawTree3DCard(p *ui.Painter, pn tree.ProjectedNode, ox, oy float32, pal tr
 	}
 	p.Border(rect, fade(border, alpha), bw, radius)
 
-	if sc < 0.26 {
+	if sc < 0.2 {
 		return
 	}
-	padL := 16 * sc
-	padR := 14 * sc
+
+	// Compact card padding scales with the card, with a readable pixel floor.
+	padL := clampFloat32(10*sc, 5, 12)
+	padR := clampFloat32(10*sc, 5, 12)
 	if box.HasChildren {
-		padR = (tree.ToggleSize + 14) * sc
+		padR = clampFloat32((tree.ToggleSize3D+5)*sc, 10.5, 23)
 	}
 	contentW := rect.W - padL - padR
-	if contentW < 12*sc {
+	if contentW < 10 {
 		drawTree3DToggle(p, pn, ox, oy, pal, fade, alpha)
 		return
 	}
-	dotD := clampFontSize(6*sc, 3, 6.5)
+	vPad := clampFloat32(2.4*sc, 1.2, 4)
+	innerH := rect.H - 2*vPad
+
+	dotD := clampFontSize(6*sc, 3.6, 6.2)
 	dotColor := pal.dotTodo
 	switch box.Node.LearnStatus {
 	case model.LearnStatusMastered:
@@ -850,47 +996,64 @@ func drawTree3DCard(p *ui.Painter, pn tree.ProjectedNode, ox, oy float32, pal tr
 		dotColor = pal.dotPending
 	}
 	fadeDot := fade(dotColor, alpha)
-	metaAttr := s.Of(
-		s.Font(uiFontFamily),
-		s.FontSize(clampFontSize(10*sc, 7, 11.5)),
-		s.FontWeight(s.Medium),
-		s.SingleLine(true),
-	)
+
 	titleText := cleanDisplayTitle(box.Node.Title)
+	titleColor := pal.textPrimary
+	if box.IsActive {
+		titleColor = pal.accent
+	}
+
+	fitTitle := func(size, maxW float32, semibold bool) *ui.TextLayout {
+		weight := s.Medium
+		if semibold {
+			weight = s.Semibold
+		}
+		attr := s.Of(
+			s.Font(uiFontFamily),
+			s.FontSize(size),
+			s.FontWeight(weight),
+			s.SingleLine(true),
+		)
+		return p.ShapeText(titleText, attr, maxW)
+	}
 
 	switch kind {
 	case model.NodeKindRoot:
-		metaText := i18n.T("课程总纲")
-		statsText := ""
-		if box.ChapterCount > 0 || box.TotalLeafCount > 0 {
-			statsText = i18n.Tf("%d 章 · %d/%d 已掌握", box.ChapterCount, box.MasteredCount, box.TotalLeafCount)
-		}
-		var statsL *ui.TextLayout
-		metaWidth := contentW
-		if statsText != "" && contentW > 118*sc {
-			statsL = p.ShapeText(statsText, metaAttr, contentW*0.64)
-			metaWidth = contentW - statsL.Width - 8*sc
-			if metaWidth < 28*sc {
-				statsL = nil
-				metaWidth = contentW
-			}
-		}
-		metaL := p.ShapeText(metaText, metaAttr, metaWidth)
-		titleAttr := s.Of(
+		metaSize := clampFontSize(10.5*sc, 7, 10.5)
+		titleSize := clampFontSize(15*sc, 8.8, 15.5)
+		metaAttr := s.Of(
 			s.Font(uiFontFamily),
-			s.FontSize(clampFontSize(15*sc, 8.5, 18)),
-			s.FontWeight(s.Semibold),
+			s.FontSize(metaSize),
+			s.FontWeight(s.Medium),
 			s.SingleLine(true),
 		)
-		titleL := p.ShapeText(titleText, titleAttr, contentW)
-		gap := 6 * sc
-		totalH := metaL.Height + gap + titleL.Height
-		top := rect.Y + (rect.H-totalH)/2
-		p.Text(metaL, rect.X+padL, top, fade(pal.rootMeta, alpha))
-		if statsL != nil {
-			p.Text(statsL, rect.X+rect.W-padR-statsL.Width, top+(metaL.Height-statsL.Height)/2, fade(pal.rootMeta, alpha))
+		metaText := i18n.T("课程总纲")
+		metaL := p.ShapeText(metaText, metaAttr, contentW)
+		titleL := fitTitle(titleSize, contentW, true)
+		gap := clampFloat32(3*sc, 1, 4.5)
+		if metaL.Height+gap+titleL.Height <= innerH {
+			statsText := ""
+			if box.ChapterCount > 0 || box.TotalLeafCount > 0 {
+				statsText = i18n.Tf("%d 章 · %d/%d 已掌握", box.ChapterCount, box.MasteredCount, box.TotalLeafCount)
+			}
+			var statsL *ui.TextLayout
+			if statsText != "" && contentW > 110*sc {
+				statsL = p.ShapeText(statsText, metaAttr, contentW*0.62)
+				if metaL.Width+statsL.Width+8*sc > contentW {
+					statsL = nil
+				}
+			}
+			blockH := metaL.Height + gap + titleL.Height
+			top := rect.Y + vPad + (innerH-blockH)/2
+			p.Text(metaL, rect.X+padL, top, fade(pal.rootMeta, alpha))
+			if statsL != nil {
+				p.Text(statsL, rect.X+rect.W-padR-statsL.Width, top+(metaL.Height-statsL.Height)/2, fade(pal.rootMeta, alpha))
+			}
+			p.Text(titleL, rect.X+padL, top+metaL.Height+gap, fade(pal.rootText, alpha))
+		} else {
+			// Short card: keep a crisp single-line title.
+			p.Text(titleL, rect.X+padL, rect.Y+(rect.H-titleL.Height)/2, fade(pal.rootText, alpha))
 		}
-		p.Text(titleL, rect.X+padL, top+metaL.Height+gap, fade(pal.rootText, alpha))
 
 	case model.NodeKindChapter:
 		accCol := pal.dotTodo
@@ -907,154 +1070,154 @@ func drawTree3DCard(p *ui.Painter, pn tree.ProjectedNode, ox, oy float32, pal tr
 			}
 		}
 		fadeAcc := fade(accCol, alpha)
-		barW := 3 * sc
-		if barW < 1.6 {
-			barW = 1.6
+		barW := clampFontSize(3*sc, 1.6, 3)
+		barInset := clampFloat32(8*sc, 3, 9)
+		if barH := rect.H - 2*barInset; barH > 2 {
+			p.Fill(
+				ui.Rect{X: rect.X + 0.8*sc, Y: rect.Y + barInset, W: barW, H: barH},
+				fadeAcc,
+				barW/2,
+			)
 		}
-		p.Fill(
-			ui.Rect{X: rect.X + 0.8*sc, Y: rect.Y + 10*sc, W: barW, H: rect.H - 20*sc},
-			fadeAcc,
-			barW/2,
-		)
 
-		overline := tree3DBoxMetaLabel(box)
+		metaSize := clampFontSize(10*sc, 6.6, 10)
+		titleSize := clampFontSize(13.5*sc, 8.4, 13.5)
+		metaAttr := s.Of(
+			s.Font(uiFontFamily),
+			s.FontSize(metaSize),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+		)
 		pillText := ""
 		if box.DirectChildren > 0 {
 			pillText = i18n.Tf("%d 节", box.DirectChildren)
 		}
 		var pillL *ui.TextLayout
 		pillW := float32(0)
+		pillPadX := clampFloat32(5*sc, 2.5, 5)
+		pillH := clampFloat32(16*sc, 9, 16)
 		pillAttr := s.Of(
 			s.Font(uiFontFamily),
-			s.FontSize(clampFontSize(9.5*sc, 6.5, 11)),
+			s.FontSize(clampFontSize(9.5*sc, 6.4, 9.5)),
 			s.FontWeight(s.Medium),
 			s.SingleLine(true),
 		)
 		if pillText != "" {
 			pillL = p.ShapeText(pillText, pillAttr, 64*sc)
-			pillW = pillL.Width + 12*sc
+			pillW = pillL.Width + 2*pillPadX
 		}
-		hasProgress := box.DirectChildren > 0 && box.TotalLeafCount > 0
-		topPad := 12 * sc
-		bottomReserve := 12 * sc
-		if hasProgress {
-			bottomReserve = 19 * sc
-		}
-		availH := rect.H - topPad - bottomReserve
-		titleAttr := s.Of(
-			s.Font(uiFontFamily),
-			s.FontSize(clampFontSize(13.5*sc, 8, 16)),
-			s.FontWeight(s.Semibold),
-			s.SingleLine(true),
-		)
-		titleL := p.ShapeText(titleText, titleAttr, contentW)
-		metaMaxW := contentW - dotD - 6*sc
+		dotGap := clampFloat32(4*sc, 2, 5)
+		metaMaxW := contentW - dotD - dotGap
 		if pillL != nil {
-			metaMaxW -= pillW + 6*sc
+			metaMaxW -= pillW + 4
 		}
-		if metaMaxW < 16*sc {
-			metaMaxW = 16 * sc
+		if metaMaxW < 12 {
+			metaMaxW = 12
 		}
-		metaL := p.ShapeText(overline, metaAttr, metaMaxW)
-		gap := 5 * sc
+		metaL := p.ShapeText(tree3DBoxMetaLabel(box), metaAttr, metaMaxW)
+		titleL := fitTitle(titleSize, contentW, true)
+		gap := clampFloat32(2.5*sc, 0.8, 4)
 		blockH := metaL.Height + gap + titleL.Height
-		top := rect.Y + topPad + (availH-blockH)/2
-		if top < rect.Y+6*sc {
-			top = rect.Y + 6*sc
-		}
-		p.Fill(
-			ui.Rect{X: rect.X + padL, Y: top + metaL.Height/2 - dotD/2, W: dotD, H: dotD},
-			fadeDot,
-			dotD/2,
-		)
-		p.Text(metaL, rect.X+padL+dotD+5*sc, top, fade(pal.textSecondary, alpha))
-		if pillL != nil {
-			pillH := 16 * sc
-			pillRect := ui.Rect{
-				X: rect.X + rect.W - padR - pillW,
-				Y: top + (metaL.Height-pillH)/2,
-				W: pillW,
-				H: pillH,
+		hasProgress := box.DirectChildren > 0 && box.TotalLeafCount > 0
+		trackH := clampFontSize(2.4*sc, 1.4, 2.4)
+		if blockH <= innerH {
+			progressRoom := float32(0)
+			drawProgress := false
+			if hasProgress {
+				progressRoom = trackH + clampFloat32(5*sc, 2, 5)
+				drawProgress = blockH+progressRoom <= innerH
 			}
-			p.Fill(pillRect, fade(pal.controlBg, alpha), 5*sc)
-			p.Text(pillL, pillRect.X+6*sc, pillRect.Y+(pillH-pillL.Height)/2, fade(pal.textSecondary, alpha))
-		}
-		titleColor := pal.textPrimary
-		if box.IsActive {
-			titleColor = pal.accent
-		}
-		p.Text(titleL, rect.X+padL, top+metaL.Height+gap, fade(titleColor, alpha))
-		if hasProgress {
-			ratio := clampFloat32(float32(box.MasteredCount)/float32(box.TotalLeafCount), 0, 1)
-			trackW := contentW
-			trackH := 2.5 * sc
-			if trackH < 1.5 {
-				trackH = 1.5
+			if !drawProgress {
+				progressRoom = 0
 			}
-			trackY := rect.Y + rect.H - 11*sc
-			p.Fill(ui.Rect{X: rect.X + padL, Y: trackY, W: trackW, H: trackH}, fade(pal.controlBg, alpha), trackH/2)
-			if ratio > 0 {
-				p.Fill(ui.Rect{X: rect.X + padL, Y: trackY, W: trackW * ratio, H: trackH}, fadeAcc, trackH/2)
+			top := rect.Y + vPad + (innerH-blockH-progressRoom)/2
+			metaX := rect.X + padL
+			p.Fill(
+				ui.Rect{X: metaX, Y: top + metaL.Height/2 - dotD/2, W: dotD, H: dotD},
+				fadeDot,
+				dotD/2,
+			)
+			p.Text(metaL, metaX+dotD+dotGap, top, fade(pal.textSecondary, alpha))
+			if pillL != nil {
+				pillY := top + (metaL.Height-pillH)/2
+				pillRect := ui.Rect{X: rect.X + rect.W - padR - pillW, Y: pillY, W: pillW, H: pillH}
+				p.Fill(pillRect, fade(pal.controlBg, alpha), clampFloat32(5*sc, 2.5, 5))
+				p.Text(pillL, pillRect.X+pillPadX, pillRect.Y+(pillH-pillL.Height)/2, fade(pal.textSecondary, alpha))
 			}
+			p.Text(titleL, rect.X+padL, top+metaL.Height+gap, fade(titleColor, alpha))
+			if drawProgress {
+				ratio := clampFloat32(float32(box.MasteredCount)/float32(box.TotalLeafCount), 0, 1)
+				trackW := contentW
+				trackY := rect.Y + rect.H - vPad - trackH
+				p.Fill(ui.Rect{X: rect.X + padL, Y: trackY, W: trackW, H: trackH}, fade(pal.controlBg, alpha), trackH/2)
+				if ratio > 0 {
+					p.Fill(ui.Rect{X: rect.X + padL, Y: trackY, W: trackW * ratio, H: trackH}, fadeAcc, trackH/2)
+				}
+			}
+		} else {
+			// Compact single row: status dot + title.
+			dotGap := clampFloat32(4*sc, 2, 5)
+			titleL = fitTitle(titleSize, contentW-dotD-dotGap, true)
+			top := rect.Y + (rect.H-titleL.Height)/2
+			p.Fill(
+				ui.Rect{X: rect.X + padL, Y: rect.Y + rect.H/2 - dotD/2, W: dotD, H: dotD},
+				fadeDot,
+				dotD/2,
+			)
+			p.Text(titleL, rect.X+padL+dotD+dotGap, top, fade(titleColor, alpha))
 		}
 
 	case model.NodeKindSection:
-		parts := []string{i18n.T("小节")}
-		if !isPending && box.Node.GenStatus == model.GenStatusDone {
-			parts = append(parts, i18n.T("已精编"))
+		titleSize := clampFontSize(12.5*sc, 8.0, 12.5)
+		dotGap := clampFloat32(4*sc, 2, 5)
+		maxW := contentW - dotD - dotGap
+		// Optional right-aligned meta tails (fork/exercise counts) when there is room.
+		var tailL *ui.TextLayout
+		if rect.W >= 96 {
+			var parts []string
+			if box.ForkCount > 0 {
+				parts = append(parts, fmt.Sprintf("⎇%d", box.ForkCount))
+			}
+			if box.ExerciseCount > 0 {
+				parts = append(parts, fmt.Sprintf("✎%d", box.ExerciseCount))
+			}
+			if len(parts) > 0 {
+				tailAttr := s.Of(
+					s.Font(uiFontFamily),
+					s.FontSize(clampFontSize(9.5*sc, 7, 9.5)),
+					s.FontWeight(s.Medium),
+					s.SingleLine(true),
+				)
+				cand := p.ShapeText(strings.Join(parts, " "), tailAttr, contentW*0.45)
+				if maxW-cand.Width-5 >= 34*sc {
+					tailL = cand
+					maxW -= cand.Width + 5
+				}
+			}
 		}
-		if box.ForkCount > 0 {
-			parts = append(parts, fmt.Sprintf("⎇%d", box.ForkCount))
-		}
-		if box.ExerciseCount > 0 {
-			parts = append(parts, fmt.Sprintf("✎%d", box.ExerciseCount))
-		}
-		metaL := p.ShapeText(strings.Join(parts, " · "), metaAttr, contentW-dotD-6*sc)
-		titleAttr := s.Of(
-			s.Font(uiFontFamily),
-			s.FontSize(clampFontSize(13*sc, 8, 15.5)),
-			s.FontWeight(s.Medium),
-			s.SingleLine(true),
-		)
-		titleL := p.ShapeText(titleText, titleAttr, contentW)
-		gap := 5 * sc
-		blockH := metaL.Height + gap + titleL.Height
-		top := rect.Y + (rect.H-blockH)/2
+		titleL := fitTitle(titleSize, maxW, false)
+		top := rect.Y + (rect.H-titleL.Height)/2
 		p.Fill(
-			ui.Rect{X: rect.X + padL, Y: top + metaL.Height/2 - dotD/2, W: dotD, H: dotD},
+			ui.Rect{X: rect.X + padL, Y: rect.Y + rect.H/2 - dotD/2, W: dotD, H: dotD},
 			fadeDot,
 			dotD/2,
 		)
-		p.Text(metaL, rect.X+padL+dotD+5*sc, top, fade(pal.textTertiary, alpha))
-		titleColor := pal.textPrimary
-		if box.IsActive {
-			titleColor = pal.accent
+		p.Text(titleL, rect.X+padL+dotD+dotGap, top, fade(titleColor, alpha))
+		if tailL != nil {
+			p.Text(tailL, rect.X+rect.W-padR-tailL.Width, rect.Y+(rect.H-tailL.Height)/2, fade(pal.textTertiary, alpha))
 		}
-		p.Text(titleL, rect.X+padL, top+metaL.Height+gap, fade(titleColor, alpha))
 
-	default: // Fork branch: clean solid surface with neutral ⎇ meta.
-		metaL := p.ShapeText(i18n.T("⎇ 追问分支"), metaAttr, contentW-dotD-6*sc)
-		titleAttr := s.Of(
-			s.Font(uiFontFamily),
-			s.FontSize(clampFontSize(12.5*sc, 8, 15)),
-			s.FontWeight(s.Medium),
-			s.SingleLine(true),
-		)
-		titleL := p.ShapeText(titleText, titleAttr, contentW)
-		gap := 4 * sc
-		blockH := metaL.Height + gap + titleL.Height
-		top := rect.Y + (rect.H-blockH)/2
+	default: // Fork branch: clean solid surface with neutral dot.
+		titleSize := clampFontSize(12*sc, 8.0, 12)
+		dotGap := clampFloat32(4*sc, 2, 5)
+		titleL := fitTitle(titleSize, contentW-dotD-dotGap, false)
+		top := rect.Y + (rect.H-titleL.Height)/2
 		p.Fill(
-			ui.Rect{X: rect.X + padL, Y: top + metaL.Height/2 - dotD/2, W: dotD, H: dotD},
+			ui.Rect{X: rect.X + padL, Y: rect.Y + rect.H/2 - dotD/2, W: dotD, H: dotD},
 			fadeDot,
 			dotD/2,
 		)
-		p.Text(metaL, rect.X+padL+dotD+5*sc, top, fade(pal.textSecondary, alpha))
-		titleColor := pal.textPrimary
-		if box.IsActive {
-			titleColor = pal.accent
-		}
-		p.Text(titleL, rect.X+padL, top+metaL.Height+gap, fade(titleColor, alpha))
+		p.Text(titleL, rect.X+padL+dotD+dotGap, top, fade(titleColor, alpha))
 	}
 
 	drawTree3DToggle(p, pn, ox, oy, pal, fade, alpha)
@@ -1067,35 +1230,46 @@ func drawTree3DToggle(p *ui.Painter, pn tree.ProjectedNode, ox, oy float32, pal 
 	}
 	sc := pn.Scale
 	tr := pn.ToggleRect()
-	if tr.W < 6 || tr.H < 6 {
+	if tr.W < 5 || tr.H < 5 {
 		return
 	}
 	rect := ui.Rect{X: ox + tr.X, Y: oy + tr.Y, W: tr.W, H: tr.H}
-	rad := clampFontSize(6*sc, 3, 7)
+	rad := clampFontSize(6*sc, 2.2, 6.5)
+	if rad > rect.H*0.5 {
+		rad = rect.H * 0.5
+	}
 	bg := pal.toggleOpenBg
 	fg := pal.textSecondary
 	border := pal.toggleOpenBorder
-	glyph := "−"
-	fontSize := 11.5 * sc
+	shapeGlyph := func(glyph string, fontSize float32) *ui.TextLayout {
+		attr := s.Of(
+			s.Font(uiFontFamily),
+			s.FontSize(fontSize),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+		)
+		return p.ShapeText(glyph, attr, rect.W)
+	}
+	var gl *ui.TextLayout
 	if box.Collapsed {
 		bg = pal.toggleClosedBg
 		fg = pal.accent
 		border = pal.toggleClosedBorder
-		glyph = fmt.Sprintf("+%d", box.DirectChildren)
+		glyph := fmt.Sprintf("+%d", box.DirectChildren)
 		if box.DirectChildren > 99 {
 			glyph = "+99"
 		}
-		fontSize = 9.5 * sc
+		fontSize := clampFontSize(9.5*sc, 6.2, 10)
+		gl = shapeGlyph(glyph, fontSize)
+		if gl.Width > rect.W-2 {
+			// Tiny projected badges show a crisp "+" instead of overflowing digits.
+			gl = shapeGlyph("+", clampFontSize(11*sc, 7.5, 12.5))
+		}
+	} else {
+		gl = shapeGlyph("−", clampFontSize(11.5*sc, 8, 12.5))
 	}
 	p.Fill(rect, fade(bg, alpha), rad)
 	p.Border(rect, fade(border, alpha), 1, rad)
-	attr := s.Of(
-		s.Font(uiFontFamily),
-		s.FontSize(clampFontSize(fontSize, 6.5, 12.5)),
-		s.FontWeight(s.Medium),
-		s.SingleLine(true),
-	)
-	gl := p.ShapeText(glyph, attr, rect.W)
 	p.Text(gl, rect.X+(rect.W-gl.Width)/2, rect.Y+(rect.H-gl.Height)/2, fade(fg, alpha))
 }
 
@@ -1117,21 +1291,6 @@ type tree3DWatchKey struct {
 // mountTree3DCanvas mounts the GPU canvas that draws the perspective 3D exploration scene
 // and wires orbit / pan / zoom / click / hover interactions.
 func (a *App) mountTree3DCanvas() {
-	var (
-		dragging    bool
-		dragPan     bool
-		dragMoved   bool
-		pressX      float32
-		pressY      float32
-		lastX       float32
-		lastY       float32
-		startYaw    float32
-		startPitch  float32
-		lastMoveAt  time.Time
-		lastMoveYaw float32
-		lastMovePit float32
-	)
-
 	canvasEl := ui.Box().Style(treeCanvasBoxStyle)
 
 	canvasEl.Draw(func(p *ui.Painter, r ui.Rect) {
@@ -1167,7 +1326,7 @@ func (a *App) mountTree3DCanvas() {
 
 		goal := a.tree3DGoalCamera()
 		orbitOn := a.Tree3DOrbit.Peek()
-		orbiting := orbitOn && !dragging
+		orbiting := orbitOn && !st.dragging
 		animate := false
 
 		// Slow, dignified auto-orbit.
@@ -1177,7 +1336,7 @@ func (a *App) mountTree3DCanvas() {
 		}
 
 		// Damped inertia after an orbit drag.
-		inertia := !dragging && !orbitOn && (st.velYaw != 0 || st.velPitch != 0)
+		inertia := !st.dragging && !orbitOn && (st.velYaw != 0 || st.velPitch != 0)
 		if inertia {
 			if dt > 0 {
 				st.cur.Yaw += st.velYaw * dt
@@ -1199,8 +1358,8 @@ func (a *App) mountTree3DCanvas() {
 		}
 
 		// Drag edits the camera directly for a 1:1 response.
-		if dragging {
-			if dragPan {
+		if st.dragging {
+			if st.dragPan {
 				st.cur.Target = goal.Target
 			} else {
 				st.cur.Yaw = goal.Yaw
@@ -1209,7 +1368,7 @@ func (a *App) mountTree3DCanvas() {
 		}
 
 		// Ease toward the goal camera.
-		if !dragging && !inertia {
+		if !st.dragging && !inertia {
 			k := float32(1 - math.Exp(-float64(dt)*float64(tree3DFromDamp)))
 			if k > 0.6 {
 				k = 0.6
@@ -1355,111 +1514,14 @@ func (a *App) mountTree3DCanvas() {
 	})
 
 	canvasEl.OnPointer(func(ev ui.PointerEvent) {
-		st := &a.tree3D
-		switch ev.Kind {
-		case ui.PointerPress:
-			if ev.Button != 0 && ev.Button != 1 {
-				return
-			}
-			dragPan = ev.Button == 1 || ev.Mods&ui.Shift != 0
-			dragging = true
-			dragMoved = false
-			pressX, pressY = ev.X, ev.Y
-			lastX, lastY = ev.X, ev.Y
-			st.velYaw, st.velPitch = 0, 0
-			lastMoveAt = time.Time{}
-			if dragPan {
-				if st.curInit {
-					a.Tree3DTargetX.Set(st.cur.Target.X)
-					a.Tree3DTargetY.Set(st.cur.Target.Y)
-					a.Tree3DTargetZ.Set(st.cur.Target.Z)
-				}
-			} else {
-				if st.curInit {
-					if a.Tree3DOrbit.Peek() {
-						// Bake the orbiting yaw into the goal so the drag edits from here.
-						st.cur.Yaw = wrapRad(st.cur.Yaw)
-						a.Tree3DYaw.Set(st.cur.Yaw)
-						a.Tree3DPitch.Set(st.cur.Pitch)
-					}
-					startYaw, startPitch = st.cur.Yaw, st.cur.Pitch
-				} else {
-					goal := a.tree3DGoalCamera()
-					startYaw, startPitch = goal.Yaw, goal.Pitch
-				}
-				lastMoveYaw, lastMovePit = startYaw, startPitch
-			}
-
-		case ui.PointerMove:
-			if !dragging {
-				return
-			}
-			dx := ev.X - pressX
-			dy := ev.Y - pressY
-			if !dragMoved && dx*dx+dy*dy > 16 {
-				dragMoved = true
-				a.TreeHoverNodeID.Set("")
-			}
-			if !dragMoved {
-				return
-			}
-			if dragPan {
-				a.tree3DPanByPixels(ev.X-lastX, ev.Y-lastY)
-				lastX, lastY = ev.X, ev.Y
-				return
-			}
-			yaw := startYaw - dx*tree3DOrbitYawGain
-			pitch := tree.ClampPitch3D(startPitch + dy*tree3DOrbitPitchGain)
-			a.Tree3DYaw.Set(yaw)
-			a.Tree3DPitch.Set(pitch)
-			if st.curInit {
-				st.cur.Yaw = yaw
-				st.cur.Pitch = pitch
-			}
-			now := tree3DNow()
-			if !lastMoveAt.IsZero() {
-				if dtS := float32(now.Sub(lastMoveAt).Seconds()); dtS > 0.0005 && dtS < 0.25 {
-					st.velYaw = clampFloat32((yaw-lastMoveYaw)/dtS, -tree3DOrbitMaxYawVel, tree3DOrbitMaxYawVel)
-					st.velPitch = clampFloat32((pitch-lastMovePit)/dtS, -tree3DOrbitMaxPitVel, tree3DOrbitMaxPitVel)
-				}
-			}
-			lastMoveAt = now
-			lastMoveYaw, lastMovePit = yaw, pitch
-
-		case ui.PointerRelease:
-			if !dragging {
-				return
-			}
-			moved := dragMoved
-			wasPan := dragPan
-			dragging = false
-			dragMoved = false
-			dragPan = false
-			if moved {
-				if wasPan || a.Tree3DOrbit.Peek() || lastMoveAt.IsZero() {
-					st.velYaw, st.velPitch = 0, 0
-				}
-				return
-			}
-			if wasPan {
-				return
-			}
-			st.velYaw, st.velPitch = 0, 0
-			a.tree3DHandleClick(ev.X, ev.Y, ev.Clicks)
-
-		case ui.PointerCancel:
-			dragging = false
-			dragMoved = false
-			dragPan = false
-			st.velYaw, st.velPitch = 0, 0
-		}
+		a.handleTree3DPointer(ev, true)
 	})
 
 	canvasEl.OnPointerMove(func(x, y float32) {
-		if dragging || a.Tree3DOrbit.Peek() {
+		st := &a.tree3D
+		if st.dragging || a.Tree3DOrbit.Peek() {
 			return
 		}
-		st := &a.tree3D
 		if !st.projValid {
 			return
 		}
@@ -1491,7 +1553,8 @@ func (a *App) mountTree3DCanvas() {
 		}
 		a.TreeHoverNodeID.Set("")
 		factor := float32(math.Exp(float64(ev.DY) * 0.0012))
-		a.Tree3DDist.Set(tree.ClampDist3D(a.Tree3DDist.Peek() * factor))
+		fit := a.tree3DFitDist()
+		a.Tree3DDist.Set(tree.ClampZoomDist3D(a.Tree3DDist.Peek()*factor, fit))
 		return true
 	})
 
@@ -1500,7 +1563,8 @@ func (a *App) mountTree3DCanvas() {
 			return
 		}
 		a.TreeHoverNodeID.Set("")
-		a.Tree3DDist.Set(tree.ClampDist3D(a.Tree3DDist.Peek() / ev.Scale))
+		fit := a.tree3DFitDist()
+		a.Tree3DDist.Set(tree.ClampZoomDist3D(a.Tree3DDist.Peek()/ev.Scale, fit))
 	})
 
 	ui.Watch(func() tree3DWatchKey {

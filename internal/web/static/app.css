@@ -359,8 +359,8 @@ img { max-width: 100%; }
 }
 .tree3d-card {
   position: absolute;
-  width: 296px;
-  padding: 14px 16px;
+  width: 268px;
+  padding: 12px;
   border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--tree-card-border);
@@ -368,7 +368,7 @@ img { max-width: 100%; }
   color: var(--text);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   pointer-events: none;
   user-select: none;
 }
@@ -376,10 +376,14 @@ img { max-width: 100%; }
   pointer-events: auto;
   border-color: var(--border-strong);
   box-shadow: var(--shadow-lg);
+  cursor: grab;
+  touch-action: none;
 }
-.tree3d-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tree3d-card.interactive.dragging { cursor: grabbing; }
+.tree3d-card.interactive .btn { cursor: pointer; }
+.tree3d-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .tree3d-card-overline {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-2);
   flex: 1 1 auto;
   min-width: 0;
@@ -387,11 +391,11 @@ img { max-width: 100%; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tree3d-card-gen { font-size: 11px; color: var(--text-3); flex-shrink: 0; white-space: nowrap; }
+.tree3d-card-gen { font-size: 10.5px; color: var(--text-3); flex-shrink: 0; white-space: nowrap; }
 .tree3d-card-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.35;
   color: var(--text);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -399,22 +403,22 @@ img { max-width: 100%; }
   overflow: hidden;
 }
 .tree3d-card-summary {
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--text-2);
   display: -webkit-box;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .tree3d-card-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 14px;
-  font-size: 12px;
+  gap: 2px 12px;
+  font-size: 11px;
   color: var(--text-3);
 }
-.tree3d-card-actions { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.tree3d-card-actions { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
 .tree3d-card .status-dot.status-todo { background: var(--tree-accent-todo); }
 .tree3d-card .status-dot.status-learning { background: var(--accent); }
 .tree3d-card .status-dot.status-mastered { background: var(--tree-accent-mastered); }

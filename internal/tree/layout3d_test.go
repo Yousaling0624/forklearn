@@ -74,7 +74,7 @@ func TestComputeLayout3DCoordinatesAndTopology(t *testing.T) {
 	for _, id := range []string{"ch2-s1", "ch2-s2"} {
 		sec := layout.ByID[id]
 		delta := sec.Pos.Sub(ch2.Pos)
-		if outward := delta.X*outDir.X + delta.Z*outDir.Z; outward < layout3DSecBaseDist*0.8 {
+		if outward := delta.X*outDir.X + delta.Z*outDir.Z; outward < layout3DSectionTierBase*0.8 {
 			t.Fatalf("section %s should extend outward from chapter ch2, got radial advance %.1f", id, outward)
 		}
 		chDist := float32(math.Hypot(float64(ch2.Pos.X), float64(ch2.Pos.Z)))
@@ -184,8 +184,18 @@ func TestComputeLayout3DCollapseExpandVisibility(t *testing.T) {
 	if _, ok := withCh2.ByID["ch1-s1"]; ok {
 		t.Fatal("expected ch1-s1 to stay hidden while ch1 is collapsed")
 	}
-	if withCh2.ByID["ch1"].Pos != base.ByID["ch1"].Pos || withCh2.ByID["ch2"].Pos != base.ByID["ch2"].Pos {
-		t.Fatal("expanding one chapter must not shift other chapter positions")
+	// The ring adapts to expansion, so chapters stay around the root on a widened ring and
+	// never collapse onto each other, root, or the expanded cluster.
+	if withCh2.ByID["ch1"].Pos == withCh2.ByID["ch2"].Pos {
+		t.Fatal("chapters must stay distinct after expanding one chapter")
+	}
+	ch1Pos := withCh2.ByID["ch1"].Pos
+	ch1Horiz := float32(math.Hypot(float64(ch1Pos.X), float64(ch1Pos.Z)))
+	if ch1Horiz < layout3DChapterRingMinExpand-1 {
+		t.Fatalf("expected expanded ring radius >= %.0f, got ch1 radius %.1f", layout3DChapterRingMinExpand, ch1Horiz)
+	}
+	if base.ByID["ch1"].Collapsed != true {
+		t.Fatal("expected ch1 to remain collapsed in base layout")
 	}
 	if len(withCh2.Nodes) != 5+6 {
 		t.Fatalf("expected 11 visible nodes with ch2 expanded, got %d", len(withCh2.Nodes))
@@ -213,8 +223,10 @@ func TestLayout3DCameraFitProjectionFogAndSorting(t *testing.T) {
 	if cam.Dist < MinCameraDist3D || cam.Dist > MaxCameraDist3D {
 		t.Fatalf("fit distance out of range: %.1f", cam.Dist)
 	}
-	if cam.Target != layout.Center {
-		t.Fatalf("expected fit target at layout center %+v, got %+v", layout.Center, cam.Target)
+	// The fitted target recenters the perspective-projected card bounds inside the safe
+	// area, so it stays near the layout center rather than drifting off the constellation.
+	if d := cam.Target.Sub(layout.Center).Len(); d > layout.Radius*0.5 {
+		t.Fatalf("fit target %+v drifted too far from layout center %+v", cam.Target, layout.Center)
 	}
 	if ClampPitch3D(99) != MaxCameraPitch3D || ClampPitch3D(-99) != MinCameraPitch3D {
 		t.Fatal("pitch clamping failed")
@@ -267,6 +279,33 @@ func TestLayout3DCameraFitProjectionFogAndSorting(t *testing.T) {
 	}
 	if nearNode.Scale <= farNode.Scale {
 		t.Fatalf("expected nearer node scale (%.3f) > farther node scale (%.3f)", nearNode.Scale, farNode.Scale)
+	}
+
+	// The fit centers the projected bounds between the top/bottom safe margins (the bottom
+	// margin reserves room for the floating toolbar).
+	minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
+	maxX, maxY := float32(-math.MaxFloat32), float32(-math.MaxFloat32)
+	for _, pn := range proj.Nodes {
+		r := pn.Rect()
+		if r.X < minX {
+			minX = r.X
+		}
+		if r.X+r.W > maxX {
+			maxX = r.X + r.W
+		}
+		if r.Y < minY {
+			minY = r.Y
+		}
+		if r.Y+r.H > maxY {
+			maxY = r.Y + r.H
+		}
+	}
+	if minX < 20 || maxX > viewW-20 || minY < 8 || maxY > viewH-40 {
+		t.Fatalf("fitted layout escapes safe viewport margins: bounds=(%.1f..%.1f, %.1f..%.1f) in %.0fx%.0f", minX, maxX, minY, maxY, viewW, viewH)
+	}
+	desiredMid := float32(26+(viewH-96)) / 2
+	if math.Abs(float64((minY+maxY)/2-desiredMid)) > 20 {
+		t.Fatalf("expected projected layout to be centered in the safe area (mid %.1f), got y-range %.1f..%.1f", desiredMid, minY, maxY)
 	}
 
 	// Projected edge endpoints are snapped onto their card borders.

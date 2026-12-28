@@ -1,10 +1,20 @@
 package uiapp_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 
+	"forklearn/internal/model"
+	"forklearn/internal/store"
 	"forklearn/internal/tree"
 	"forklearn/internal/uiapp"
 
@@ -166,8 +176,8 @@ func TestTree3DModeToggleToolbarAndCameraFit(t *testing.T) {
 	if math.Abs(float64(cam.Yaw-want.Yaw)) > 0.02 || math.Abs(float64(cam.Pitch-want.Pitch)) > 0.02 {
 		t.Fatalf("expected default fitted orientation yaw=%.3f pitch=%.3f, got yaw=%.3f pitch=%.3f", want.Yaw, want.Pitch, cam.Yaw, cam.Pitch)
 	}
-	if math.Abs(float64(cam.Dist-want.Dist)) > 1.0 || tree3DDist3(cam.Target, layout.Center) > 0.5 {
-		t.Fatalf("expected fitted camera dist=%.1f target=%+v, got dist=%.1f target=%+v", want.Dist, layout.Center, cam.Dist, cam.Target)
+	if math.Abs(float64(cam.Dist-want.Dist)) > 1.0 || tree3DDist3(cam.Target, want.Target) > 0.5 {
+		t.Fatalf("expected fitted camera dist=%.1f target=%+v, got dist=%.1f target=%+v", want.Dist, want.Target, cam.Dist, cam.Target)
 	}
 	if cam.Dist <= tree.MinCameraDist3D || cam.Dist >= tree.MaxCameraDist3D {
 		t.Fatalf("expected fitted camera distance inside orbit bounds, got %.1f", cam.Dist)
@@ -353,8 +363,8 @@ func TestTree3DOrbitDragPanZoomAndReset(t *testing.T) {
 	if math.Abs(float64(cam.Yaw-want.Yaw)) > 0.02 || math.Abs(float64(cam.Pitch-want.Pitch)) > 0.02 {
 		t.Fatalf("expected reset orientation yaw=%.3f pitch=%.3f, got yaw=%.3f pitch=%.3f", want.Yaw, want.Pitch, cam.Yaw, cam.Pitch)
 	}
-	if math.Abs(float64(cam.Dist-want.Dist)) > 1.0 || tree3DDist3(cam.Target, layout.Center) > 1.0 {
-		t.Fatalf("expected reset camera dist=%.1f target=%+v, got dist=%.1f target=%+v", want.Dist, layout.Center, cam.Dist, cam.Target)
+	if math.Abs(float64(cam.Dist-want.Dist)) > 1.0 || tree3DDist3(cam.Target, want.Target) > 1.0 {
+		t.Fatalf("expected reset camera dist=%.1f target=%+v, got dist=%.1f target=%+v", want.Dist, want.Target, cam.Dist, cam.Target)
 	}
 	if w, g := math.Abs(float64(app.Tree3DYaw.Peek()-want.Yaw)), math.Abs(float64(app.Tree3DPitch.Peek()-want.Pitch)); w > 0.02 || g > 0.02 {
 		t.Fatalf("expected reset goal angles to match default fit, got yaw=%.3f pitch=%.3f", app.Tree3DYaw.Peek(), app.Tree3DPitch.Peek())
@@ -527,6 +537,390 @@ func TestTree3DSelectFlyToDetailHoverAndDoubleClick(t *testing.T) {
 	}
 	if !tt.HasText("环绕") || !tt.HasText("重置视角") {
 		t.Fatalf("expected 3D toolbar restored after returning to tree view, got %q", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+// --- 48-node 编译原理 regression coverage -----------------------------------
+
+type compiler48Fixture struct {
+	CourseID string       `json:"courseId"`
+	Title    string       `json:"title"`
+	Nodes    []model.Node `json:"nodes"`
+}
+
+func loadCompiler48Fixture(t *testing.T) (compiler48Fixture, []model.Node) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "tree", "testdata", "compiler48.json"))
+	if err != nil {
+		t.Fatalf("read compiler48 fixture: %v", err)
+	}
+	var fx compiler48Fixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("decode compiler48 fixture: %v", err)
+	}
+	if len(fx.Nodes) != 48 {
+		t.Fatalf("expected 48 fixture nodes, got %d", len(fx.Nodes))
+	}
+	out := append([]model.Node(nil), fx.Nodes...)
+	// Attach three sample fork nodes under the first section of the second chapter,
+	// matching the real UI scenario (fork + its own nested fork).
+	chapters := 0
+	host := ""
+	for _, n := range out {
+		if n.Kind != model.NodeKindChapter {
+			continue
+		}
+		chapters++
+		if chapters != 2 {
+			continue
+		}
+		for _, c := range out {
+			if c.ParentID == n.ID && c.Kind == model.NodeKindSection {
+				host = c.ID
+				break
+			}
+		}
+		break
+	}
+	if host == "" {
+		t.Fatal("fixture has no section under second chapter")
+	}
+	courseID := out[0].CourseID
+	mkFork := func(id, parent, title string, order int) model.Node {
+		return model.Node{
+			ID:          id,
+			CourseID:    courseID,
+			ParentID:    parent,
+			Kind:        model.NodeKindFork,
+			OrderIndex:  order,
+			Title:       title,
+			LearnStatus: model.LearnStatusTodo,
+		}
+	}
+	out = append(out,
+		mkFork("fork_sample_1", host, "为什么需要有限自动机", 900),
+		mkFork("fork_sample_2", host, "NFA 到 DFA 的子集构造", 901),
+		mkFork("fork_sample_3", "fork_sample_1", "正则表达式与 NFA 的等价性", 902),
+	)
+	return fx, out
+}
+
+func seedCompiler48Course(t *testing.T, app *uiapp.App, st *store.Store, fx compiler48Fixture, nodes []model.Node) {
+	t.Helper()
+	ctx := context.Background()
+	course := model.Course{
+		ID:            fx.CourseID,
+		Title:         fx.Title,
+		Description:   "编译原理 48 节点 3D 探索回归课程",
+		DirName:       fx.CourseID,
+		OutlineStatus: "ready",
+	}
+	if err := st.CreateCourse(ctx, course); err != nil {
+		t.Fatalf("create compiler48 course: %v", err)
+	}
+	for _, n := range nodes {
+		if err := st.CreateNode(ctx, n); err != nil {
+			t.Fatalf("create node %s: %v", n.ID, err)
+		}
+	}
+	courses, err := st.ListCourses(ctx)
+	if err != nil {
+		t.Fatalf("list courses after seeding: %v", err)
+	}
+	app.Courses.Set(courses)
+}
+
+type tree3DOverlapPair struct {
+	A, B string
+	Area float32
+}
+
+func tree3DProjectedOverlaps(proj tree.Projection3D) []tree3DOverlapPair {
+	var out []tree3DOverlapPair
+	for i := 0; i < len(proj.Nodes); i++ {
+		a := proj.Nodes[i].Rect()
+		for j := i + 1; j < len(proj.Nodes); j++ {
+			b := proj.Nodes[j].Rect()
+			ix := float32(math.Min(float64(a.X+a.W), float64(b.X+b.W)) - math.Max(float64(a.X), float64(b.X)))
+			iy := float32(math.Min(float64(a.Y+a.H), float64(b.Y+b.H)) - math.Max(float64(a.Y), float64(b.Y)))
+			if ix > 0.5 && iy > 0.5 {
+				out = append(out, tree3DOverlapPair{A: proj.Nodes[i].Box.Node.ID, B: proj.Nodes[j].Box.Node.ID, Area: ix * iy})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Area > out[j].Area })
+	return out
+}
+
+func tree3DFindRootUnoccluded(t *testing.T, proj tree.Projection3D, rootID string) (bool, string) {
+	t.Helper()
+	root, ok := proj.ByID[rootID]
+	if !ok {
+		t.Fatalf("root %s missing from projection", rootID)
+	}
+	rootRect := root.Rect()
+	for id, pn := range proj.ByID {
+		if id == rootID {
+			continue
+		}
+		r := pn.Rect()
+		ix := float32(math.Min(float64(rootRect.X+rootRect.W), float64(r.X+r.W)) - math.Max(float64(rootRect.X), float64(r.X)))
+		iy := float32(math.Min(float64(rootRect.Y+rootRect.H), float64(r.Y+r.H)) - math.Max(float64(rootRect.Y), float64(r.Y)))
+		if ix > 0.5 && iy > 0.5 {
+			return false, fmt.Sprintf("node %s overlaps root rect (%.1fx%.1f)", id, ix, iy)
+		}
+	}
+	if hit, ok := tree.HitTest3D(proj, root.X, root.Y); !ok || hit.Box.Node.ID != rootID {
+		got := ""
+		if ok {
+			got = hit.Box.Node.ID
+		}
+		return false, fmt.Sprintf("root center hit resolves to %q", got)
+	}
+	return true, ""
+}
+
+func tree3DPixelDiffCount(a, b *image.RGBA) int {
+	if a == nil || b == nil || a.Rect != b.Rect {
+		return -1
+	}
+	diff := 0
+	for i := 0; i+3 < len(a.Pix); i += 4 {
+		if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
+			diff++
+		}
+	}
+	return diff
+}
+
+func saveTree3DScreenshot(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
+	dir := os.Getenv("FORKLEARN_VERIFY_DIR")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create screenshot dir %s: %v", dir, err)
+	}
+	tt.Frame()
+	img := tt.Image()
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create screenshot %s: %v", path, err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatalf("encode screenshot %s: %v", path, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close screenshot %s: %v", path, err)
+	}
+	t.Logf("saved screenshot %s (%dx%d)", path, img.Rect.Dx(), img.Rect.Dy())
+}
+
+func TestTree3DCompiler48LayoutZoomAndOrbitDrag(t *testing.T) {
+	app, _, st := newTestApp(t, &stubDialogs{})
+	defer app.Close()
+
+	fx, nodes := loadCompiler48Fixture(t)
+	seedCompiler48Course(t, app, st, fx, nodes)
+
+	tt := ui.NewTester(app.View, 1280, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	app.SelectCourse(fx.CourseID, "")
+	waitUntil(t, tt, "compiler48 course loaded", func() bool {
+		return app.ActiveCourseID.Peek() == fx.CourseID && len(app.Nodes.Peek()) == len(nodes)
+	})
+
+	tree3DEnter(t, app, tt)
+	tt.Advance(900 * time.Millisecond)
+	bounds := app.Tree3DCanvasBounds()
+	if bounds.W <= 400 || bounds.H <= 300 {
+		t.Fatalf("unexpected 3D canvas bounds %+v", bounds)
+	}
+
+	// 1) Collapsed (root + 4 chapters): fitted zoom near 100%, spacious, zero overlap.
+	collapsed := app.ComputeTree3DLayout()
+	if len(collapsed.Nodes) != 5 {
+		t.Fatalf("expected root + 4 chapters collapsed, got %d visible nodes", len(collapsed.Nodes))
+	}
+	camC := app.Tree3DCamera()
+	wantC := tree.FitCamera3D(collapsed, bounds.W, bounds.H, camC.Yaw, camC.Pitch)
+	zoomC := tree.ZoomPercent3D(app.Tree3DDist.Peek(), wantC.Dist)
+	if zoomC < 70 || zoomC > 130 {
+		t.Fatalf("expected initial 3D zoom in 70%%–130%%, got %d%% (dist=%.1f fit=%.1f)", zoomC, app.Tree3DDist.Peek(), wantC.Dist)
+	}
+	if !tt.HasText(fmt.Sprintf("%d%%", zoomC)) {
+		t.Fatalf("expected zoom label %d%% in toolbar, texts=%q", zoomC, tt.Texts())
+	}
+	projC := app.Tree3DProjection()
+	if ov := tree3DProjectedOverlaps(projC); len(ov) > 0 {
+		t.Fatalf("collapsed 3D layout has %d overlapping pairs (worst %s-%s area=%.1f)", len(ov), ov[0].A, ov[0].B, ov[0].Area)
+	}
+	if ok, why := tree3DFindRootUnoccluded(t, projC, collapsed.RootID); !ok {
+		t.Fatalf("collapsed layout root occluded: %s", why)
+	}
+	saveTree3DScreenshot(t, tt, "desktop_3d_collapsed.png")
+
+	// 2) Fully expanded (48 + 3 sample forks): clean spacing, readable cards, root uncovered.
+	if err := tt.Click("一键展开"); err != nil {
+		t.Fatalf("click 一键展开: %v", err)
+	}
+	waitUntil(t, tt, "all 51 nodes expanded in 3D", func() bool {
+		return len(app.ComputeTree3DLayout().Nodes) == len(nodes)
+	})
+	tt.Advance(1800 * time.Millisecond)
+
+	expanded := app.ComputeTree3DLayout()
+	camE := app.Tree3DCamera()
+	wantE := tree.FitCamera3D(expanded, bounds.W, bounds.H, camE.Yaw, camE.Pitch)
+	zoomE := tree.ZoomPercent3D(app.Tree3DDist.Peek(), wantE.Dist)
+	if zoomE < 70 || zoomE > 130 {
+		t.Fatalf("expected expanded fit zoom in 70%%–130%%, got %d%% (dist=%.1f fit=%.1f)", zoomE, app.Tree3DDist.Peek(), wantE.Dist)
+	}
+	projE := app.Tree3DProjection()
+	if ov := tree3DProjectedOverlaps(projE); len(ov) > 0 {
+		t.Fatalf("expanded 3D layout has %d overlapping pairs (worst %s-%s area=%.1f)", len(ov), ov[0].A, ov[0].B, ov[0].Area)
+	}
+	if ok, why := tree3DFindRootUnoccluded(t, projE, expanded.RootID); !ok {
+		t.Fatalf("expanded layout root occluded: %s", why)
+	}
+	rootBox := projE.ByID[expanded.RootID]
+	if rootBox.W < 56 {
+		t.Fatalf("expanded root card too small to read: %.1fpx wide", rootBox.W)
+	}
+	minCardW := float32(math.MaxFloat32)
+	smallSections := 0
+	sectionCount := 0
+	for _, pn := range projE.Nodes {
+		w := pn.Rect().W
+		if w < minCardW {
+			minCardW = w
+		}
+		if pn.Box.Node.Kind == model.NodeKindSection {
+			sectionCount++
+			if w < 32 {
+				smallSections++
+			}
+		}
+	}
+	if smallSections > 0 {
+		t.Fatalf("%d/%d expanded section cards narrower than 32px (min card width %.1fpx)", smallSections, sectionCount, minCardW)
+	}
+	for _, id := range []string{"fork_sample_1", "fork_sample_2", "fork_sample_3"} {
+		if _, ok := projE.ByID[id]; !ok {
+			t.Fatalf("expected sample fork %s in expanded projection", id)
+		}
+	}
+	// No card may spill outside the comfortable viewport margins.
+	for _, pn := range projE.Nodes {
+		r := pn.Rect()
+		if r.X < 4 || r.X+r.W > bounds.W-4 || r.Y < 4 || r.Y+r.H > bounds.H-4 {
+			t.Fatalf("card %s falls outside viewport padding: rect=(%.1f,%.1f %.1fx%.1f) canvas=%.0fx%.0f",
+				pn.Box.Node.ID, r.X, r.Y, r.W, r.H, bounds.W, bounds.H)
+		}
+	}
+	saveTree3DScreenshot(t, tt, "desktop_3d_expanded.png")
+
+	// 3) Simulated left-mouse drag on empty canvas rotates the camera and repaints pixels.
+	start := tree3DFindEmptyPoint(t, app)
+	camBeforeDrag := app.Tree3DCamera()
+	imgBefore := tt.Image()
+	tt.PressButton(start, 0, 1)
+	tt.MoveTo(ui.Point{X: start.X + 50, Y: start.Y + 14})
+	tt.MoveTo(ui.Point{X: start.X + 100, Y: start.Y + 28})
+	tt.MoveTo(ui.Point{X: start.X + 150, Y: start.Y + 42})
+	camAfterDrag := app.Tree3DCamera()
+	if camAfterDrag.Yaw >= camBeforeDrag.Yaw-0.25 {
+		t.Fatalf("left-drag right must decrease yaw: before=%.3f after=%.3f", camBeforeDrag.Yaw, camAfterDrag.Yaw)
+	}
+	if camAfterDrag.Pitch <= camBeforeDrag.Pitch+0.05 {
+		t.Fatalf("left-drag down must increase pitch: before=%.3f after=%.3f", camBeforeDrag.Pitch, camAfterDrag.Pitch)
+	}
+	tt.ReleaseButton(ui.Point{X: start.X + 150, Y: start.Y + 42}, 0)
+	tt.Advance(1200 * time.Millisecond)
+	camSettled := app.Tree3DCamera()
+	if camSettled.Yaw >= camBeforeDrag.Yaw-0.25 || camSettled.Pitch <= camBeforeDrag.Pitch+0.05 {
+		t.Fatalf("rotation did not persist after release: before yaw=%.3f pitch=%.3f, after yaw=%.3f pitch=%.3f",
+			camBeforeDrag.Yaw, camBeforeDrag.Pitch, camSettled.Yaw, camSettled.Pitch)
+	}
+	if app.Tree3DDetailID.Peek() != "" {
+		t.Fatalf("drag must not select a node, detail=%q", app.Tree3DDetailID.Peek())
+	}
+	imgAfter := tt.Image()
+	if diff := tree3DPixelDiffCount(imgBefore, imgAfter); diff < 20000 {
+		t.Fatalf("expected drag to visibly repaint the 3D view, changed pixels=%d", diff)
+	} else {
+		t.Logf("drag rotation yaw %.3f -> %.3f, pitch %.3f -> %.3f, changed pixels=%d",
+			camBeforeDrag.Yaw, camSettled.Yaw, camBeforeDrag.Pitch, camSettled.Pitch, diff)
+	}
+	saveTree3DScreenshot(t, tt, "desktop_3d_rotated.png")
+
+	// 4) Dragging from the interactive detail card overlay also orbits the camera.
+	rootPt := tree3DNodePoint(t, app, expanded.RootID)
+	tt.ClickAt(rootPt)
+	tt.Frame()
+	if app.Tree3DDetailID.Peek() != expanded.RootID {
+		t.Fatalf("expected clicking root to open detail card, got %q", app.Tree3DDetailID.Peek())
+	}
+	tt.Advance(1600 * time.Millisecond)
+	if !tt.HasText("课程总纲") {
+		t.Fatalf("expected root detail card meta label, texts=%q", tt.Texts())
+	}
+	labelRect, ok := tt.Find("课程总纲")
+	if !ok {
+		t.Fatal("could not locate root detail card label")
+	}
+	cardStart := labelRect.Center()
+	beforeCardDrag := app.Tree3DCamera()
+	tt.PressButton(cardStart, 0, 1)
+	tt.MoveTo(ui.Point{X: cardStart.X + 60, Y: cardStart.Y + 16})
+	tt.MoveTo(ui.Point{X: cardStart.X + 120, Y: cardStart.Y + 32})
+	afterCardDrag := app.Tree3DCamera()
+	if afterCardDrag.Yaw >= beforeCardDrag.Yaw-0.2 {
+		t.Fatalf("drag on detail card must orbit yaw: before=%.3f after=%.3f", beforeCardDrag.Yaw, afterCardDrag.Yaw)
+	}
+	if afterCardDrag.Pitch <= beforeCardDrag.Pitch+0.05 {
+		t.Fatalf("drag down on detail card must raise pitch: before=%.3f after=%.3f", beforeCardDrag.Pitch, afterCardDrag.Pitch)
+	}
+	tt.ReleaseButton(ui.Point{X: cardStart.X + 120, Y: cardStart.Y + 32}, 0)
+	tt.Advance(900 * time.Millisecond)
+	if app.Tree3DDetailID.Peek() != expanded.RootID {
+		t.Fatalf("dragging on detail card must not dismiss it, detail=%q", app.Tree3DDetailID.Peek())
+	}
+
+	// 5) Relative zoom always stays within 40%–220%.
+	if err := tt.Click("重置视角"); err != nil {
+		t.Fatalf("click 重置视角: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	resetLayout := app.ComputeTree3DLayout()
+	resetCam := app.Tree3DCamera()
+	resetFit := tree.FitCamera3D(resetLayout, bounds.W, bounds.H, resetCam.Yaw, resetCam.Pitch)
+	for i := 0; i < 40; i++ {
+		app.ZoomTreeBy(1.15)
+	}
+	tt.Frame()
+	if z := tree.ZoomPercent3D(app.Tree3DDist.Peek(), resetFit.Dist); z > 220 {
+		t.Fatalf("zoom in must clamp at 220%%, got %d%%", z)
+	}
+	for i := 0; i < 80; i++ {
+		app.ZoomTreeBy(1.0 / 1.15)
+	}
+	tt.Frame()
+	if z := tree.ZoomPercent3D(app.Tree3DDist.Peek(), resetFit.Dist); z < 40 {
+		t.Fatalf("zoom out must clamp at 40%%, got %d%%", z)
+	}
+	if !tt.HasText("40%") {
+		t.Fatalf("expected clamped zoom label 40%%, texts=%q", tt.Texts())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
