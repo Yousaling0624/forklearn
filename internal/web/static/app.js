@@ -24,6 +24,9 @@ const I18N = {
     outline: '课程大纲', courseOutline: '课程大纲', collapse: '收起', expand: '展开',
     treeFit: '适应窗口', treeCenter: '定位当前', treeExpand: '一键展开', treeCollapse: '收起小节',
     treeHint: '主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放',
+    tree2D: '2D', tree3D: '3D 探索', treeOrbit: '环绕', treeResetView: '重置视角',
+    tree3DHint: '3D 探索：拖拽旋转 · 右键/Shift 平移 · 滚轮缩放 · 双击进入研读',
+    enterStudy: '进入研读', forkCountN: '分支 {0}', exerciseCountN: '习题 {0}',
     rootOverline: '课程总纲', sectionOverline: '小节', sectionsCount: '{0} 节',
     rootStats: '{0} 章 · {1}/{2} 已掌握', chapterN: '第 {0} 章', alreadyCompiled: '已精编',
     generateLecture: '生成精讲', regenerateLecture: '重新生成精讲', generating: '正在生成…',
@@ -89,6 +92,9 @@ const I18N = {
     outline: 'Outline', courseOutline: 'Course outline', collapse: 'Collapse', expand: 'Expand',
     treeFit: 'Fit view', treeCenter: 'Center active', treeExpand: 'Expand all', treeCollapse: 'Collapse sections',
     treeHint: 'Vertical trunk with alternating left/right chapters · Drag to pan · Scroll to zoom',
+    tree2D: '2D', tree3D: '3D Explore', treeOrbit: 'Orbit', treeResetView: 'Reset view',
+    tree3DHint: '3D Explore: Drag to orbit · Right-drag or Shift-drag to pan · Scroll to zoom · Double-click to study',
+    enterStudy: 'Enter study', forkCountN: '{0} branches', exerciseCountN: '{0} exercises',
     rootOverline: 'Course outline', sectionOverline: 'Section', sectionsCount: '{0} sections',
     rootStats: '{0} chapters · {1}/{2} mastered', chapterN: 'Chapter {0}', alreadyCompiled: 'Compiled',
     generateLecture: 'Generate lecture', regenerateLecture: 'Regenerate lecture', generating: 'Generating…',
@@ -291,6 +297,11 @@ const state = {
   treeZoom: 1,
   treeNeedsFit: true,
   lastTreeLayout: null,
+  tree3D: false,
+  tree3DOrbit: false,
+  tree3DDetailId: '',
+  tree3DHoverId: '',
+  tree3DCam: null,
   modal: null,
   importTab: 'upload',
   importFiles: [],
@@ -1063,6 +1074,7 @@ function renderMain() {
   if (state.view === 'tree') {
     renderTreeView();
   } else {
+    if (window.ForkLearnTree3D) window.ForkLearnTree3D.stop();
     renderStudyView();
   }
 }
@@ -1258,6 +1270,11 @@ function buildTreeLayout() {
 }
 
 function renderTreeView() {
+  if (state.tree3D && window.ForkLearnTree3D) {
+    window.ForkLearnTree3D.renderTreeView();
+    return;
+  }
+  if (window.ForkLearnTree3D) window.ForkLearnTree3D.stop();
   const main = document.getElementById('main');
   if (!main) return;
   const layout = buildTreeLayout();
@@ -1345,6 +1362,9 @@ function renderTreeView() {
       <button class="btn" data-action="tree-center">${esc(t('treeCenter'))}</button>
       <button class="btn" data-action="tree-expand">${esc(t('treeExpand'))}</button>
       <button class="btn" data-action="tree-collapse">${esc(t('treeCollapse'))}</button>
+      <span class="tree-toolbar-sep"></span>
+      <button class="btn active" data-action="tree-mode-2d">${esc(t('tree2D'))}</button>
+      <button class="btn" data-action="tree-mode-3d">${esc(t('tree3D'))}</button>
       <span class="tree-hint">${esc(t('treeHint'))}</span>
     </div>
     <div class="tree-viewport" id="tree-viewport">
@@ -3041,15 +3061,51 @@ async function handleAction(action, el, e) {
       renderModal();
       break;
     case 'open-search': openSearch(); break;
-    case 'tree-fit': fitTree(); break;
-    case 'tree-center': centerTreeOnActive(); break;
+    case 'tree-mode-2d':
+      state.tree3D = false;
+      state.tree3DOrbit = false;
+      state.tree3DDetailId = '';
+      state.tree3DHoverId = '';
+      if (window.ForkLearnTree3D) window.ForkLearnTree3D.stop();
+      renderMain();
+      break;
+    case 'tree-mode-3d':
+      state.tree3D = true;
+      state.tree3DOrbit = false;
+      state.tree3DDetailId = '';
+      state.tree3DHoverId = '';
+      if (window.ForkLearnTree3D) window.ForkLearnTree3D.enterMode();
+      renderMain();
+      break;
+    case 'tree-orbit':
+      if (state.tree3D && window.ForkLearnTree3D) window.ForkLearnTree3D.toggleOrbit();
+      break;
+    case 'tree-reset':
+      if (state.tree3D && window.ForkLearnTree3D) window.ForkLearnTree3D.resetView();
+      break;
+    case 'tree-zoom-in':
+      if (state.tree3D && window.ForkLearnTree3D) window.ForkLearnTree3D.zoomBy(1.15);
+      break;
+    case 'tree-zoom-out':
+      if (state.tree3D && window.ForkLearnTree3D) window.ForkLearnTree3D.zoomBy(1 / 1.15);
+      break;
+    case 'tree-fit':
+      if (state.tree3D && window.ForkLearnTree3D) { window.ForkLearnTree3D.fitView(); break; }
+      fitTree();
+      break;
+    case 'tree-center':
+      if (state.tree3D && window.ForkLearnTree3D) { window.ForkLearnTree3D.centerActive(); break; }
+      centerTreeOnActive();
+      break;
     case 'tree-expand':
       state.treeCollapsed = new Set();
+      if (state.tree3D && window.ForkLearnTree3D) { window.ForkLearnTree3D.refit(); break; }
       renderMain();
       fitTree();
       break;
     case 'tree-collapse':
       state.treeCollapsed = defaultCollapsedChapters(state.nodes);
+      if (state.tree3D && window.ForkLearnTree3D) { window.ForkLearnTree3D.refit(); break; }
       renderMain();
       fitTree();
       break;
