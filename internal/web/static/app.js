@@ -24,6 +24,9 @@ const I18N = {
     outline: '课程大纲', courseOutline: '课程大纲', collapse: '收起', expand: '展开',
     treeFit: '适应窗口', treeCenter: '定位当前', treeExpand: '一键展开', treeCollapse: '收起小节',
     treeHint: '主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放',
+    treeHintHorizontal: '主干横向延伸 · 章节上下交替生长 · 拖拽平移 · 滚轮缩放',
+    treeHintVertical: '主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放',
+    treeTurnVertical: '切换竖向', treeTurnHorizontal: '切换横向',
     rootOverline: '课程总纲', sectionOverline: '小节', sectionsCount: '{0} 节',
     rootStats: '{0} 章 · {1}/{2} 已掌握', chapterN: '第 {0} 章', alreadyCompiled: '已精编',
     generateLecture: '生成精讲', regenerateLecture: '重新生成精讲', generating: '正在生成…',
@@ -89,6 +92,9 @@ const I18N = {
     outline: 'Outline', courseOutline: 'Course outline', collapse: 'Collapse', expand: 'Expand',
     treeFit: 'Fit view', treeCenter: 'Center active', treeExpand: 'Expand all', treeCollapse: 'Collapse sections',
     treeHint: 'Vertical trunk with alternating left/right chapters · Drag to pan · Scroll to zoom',
+    treeHintHorizontal: 'Horizontal trunk with alternating upper/lower chapters · Drag to pan · Scroll to zoom',
+    treeHintVertical: 'Vertical trunk with alternating left/right chapters · Drag to pan · Scroll to zoom',
+    treeTurnVertical: 'Switch vertical', treeTurnHorizontal: 'Switch horizontal',
     rootOverline: 'Course outline', sectionOverline: 'Section', sectionsCount: '{0} sections',
     rootStats: '{0} chapters · {1}/{2} mastered', chapterN: 'Chapter {0}', alreadyCompiled: 'Compiled',
     generateLecture: 'Generate lecture', regenerateLecture: 'Regenerate lecture', generating: 'Generating…',
@@ -287,6 +293,11 @@ const state = {
   outlineOpen: true,
   treeCollapsed: new Set(),
   outlineCollapsed: new Set(),
+  treeOrientation: (function () {
+    const saved = localStorage.getItem('forklearn-tree-orientation');
+    if (saved === 'horizontal' || saved === 'vertical') return saved;
+    return window.innerWidth >= 900 ? 'horizontal' : 'vertical';
+  })(),
   treePan: { x: 40, y: 40 },
   treeZoom: 1,
   treeNeedsFit: true,
@@ -331,6 +342,14 @@ const TREE_BRANCH_GAP_Y = 26;
 const TREE_SIBLING_GAP_Y = 14;
 const TREE_SPINE_TAIL_Y = 28;
 const TREE_SPINE_MIN_TAIL_Y = 24;
+const TREE_HSPINE_GAP_Y = 72;
+const TREE_HBRANCH_INDENT_Y = 56;
+const TREE_HCHAPTER_BAND_GAP_X = 80;
+const TREE_HCHAPTER_ATTACH_LEAD_X = 26;
+const TREE_HBRANCH_GAP_X = 46;
+const TREE_HSIBLING_GAP_X = 38;
+const TREE_HSPINE_TAIL_X = 32;
+const TREE_HSPINE_MIN_TAIL_X = 26;
 
 function treeCardSize(n) {
   return TREE_CARD_SIZES[n && n.kind] || TREE_CARD_SIZES.section;
@@ -506,19 +525,88 @@ function sanitizeHref(href) {
   return h;
 }
 
+const TEX_UNICODE_MAP = {
+  because: '∵', therefore: '∴', Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔',
+  implies: '⟹', iff: '⟺', to: '→', gets: '←', rightarrow: '→', leftarrow: '←', leftrightarrow: '↔',
+  mapsto: '↦', uparrow: '↑', downarrow: '↓', updownarrow: '↕', Uparrow: '⇑', Downarrow: '⇓',
+  mid: '∣', vert: '|', Vert: '‖', in: '∈', notin: '∉', ni: '∋',
+  subset: '⊂', subseteq: '⊆', supset: '⊃', supseteq: '⊇', cup: '∪', cap: '∩', setminus: '∖',
+  emptyset: '∅', varnothing: '∅', forall: '∀', exists: '∃', nexists: '∄', neg: '¬', lnot: '¬',
+  land: '∧', lor: '∨', wedge: '∧', vee: '∨', infty: '∞', partial: '∂', nabla: '∇',
+  times: '×', cdot: '·', div: '÷', ast: '∗', star: '⋆', circ: '∘', bullet: '•', pm: '±', mp: '∓',
+  neq: '≠', ne: '≠', le: '≤', leq: '≤', ge: '≥', geq: '≥', equiv: '≡', approx: '≈', sim: '∼',
+  simeq: '≃', cong: '≅', propto: '∝', vdash: '⊢', models: '⊨', dots: '…', ldots: '…', cdots: '⋯',
+  vdots: '⋮', ddots: '⋱', langle: '⟨', rangle: '⟩', lfloor: '⌊', rfloor: '⌋', lceil: '⌈', rceil: '⌉',
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ϵ', varepsilon: 'ε', zeta: 'ζ', eta: 'η',
+  theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ',
+  pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'ϕ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  sum: '∑', prod: '∏', int: '∫', oint: '∮', bigcup: '⋃', bigcap: '⋂',
+  '{': '{', '}': '}', '|': '‖', '%': '%', '_': '_', '&': '&', '#': '#', '$': '$',
+};
+const TEX_SPACE_MAP = {
+  quad: '  ', qquad: '    ', enspace: ' ', thinspace: ' ', medspace: ' ', thickspace: ' ', space: ' ',
+  ',': ' ', ':': ' ', ';': ' ', ' ': ' ', '!': '',
+};
+
+// fallbackTexToHTML renders TeX as readable Unicode text when KaTeX is not
+// available (offline / blocked CDN), covering the symbols and aligned/cases
+// environments used by textbook formulas.
+function fallbackTexToHTML(raw, display) {
+  let s = String(raw == null ? '' : raw).trim();
+  // Drop invisible \left. / \right. delimiters, then strip \left/\right commands.
+  s = s.replace(/\\(?:left|right|middle)\s*\./g, '');
+  // Keep literal braces (group braces are stripped later).
+  s = s.replace(/\\(?:left|right|middle)\s*\\lbrace/g, '\u0001').replace(/\\(?:left|right|middle)\s*\\rbrace/g, '\u0002');
+  s = s.replace(/\\(?:left|right|middle)\s*/g, '');
+  s = s.replace(/\\\{/g, '\u0001').replace(/\\\}/g, '\u0002');
+  // Flatten aligned / gathered / cases / matrix environments into text rows.
+  s = s.replace(/\\begin\{([a-zA-Z]+\*?)\}([\s\S]*?)\\end\{\1\}/g, (_, env, body) => {
+    const rows = body.split(/\\\\/)
+      .map(r => r.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/&/g, '   ').trim())
+      .filter(r => r.length);
+    if (/^(aligned|align|align\*|alignedat\*?|split|eqnarray\*?|gathered|gather\*?|cases|dcases|rcases)$/.test(env)) {
+      return '\n' + rows.join('\n') + '\n';
+    }
+    let open = '', close = '';
+    if (env === 'pmatrix') { open = '('; close = ')'; }
+    else if (env === 'bmatrix') { open = '['; close = ']'; }
+    else if (env === 'Bmatrix') { open = '{'; close = '}'; }
+    else if (env === 'vmatrix') { open = '|'; close = '|'; }
+    else if (env === 'Vmatrix') { open = '‖'; close = '‖'; }
+    return '\n' + open + rows.join(';\n') + close + '\n';
+  });
+  // Structural commands.
+  s = s.replace(/\\(?:text|textrm|mathrm|mathbf|mathit|mathcal|mathbb|mathsf|mathtt|operatorname|textnormal|textbf)\s*\{([^{}]*)\}/g, '$1');
+  s = s.replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '($1)/($2)');
+  s = s.replace(/\\sqrt\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}/g, (_, n, x) => (n ? n + '√(' : '√(') + x + ')');
+  // Spacing commands before symbol lookup.
+  s = s.replace(/\\(qquad|quad|enspace|thinspace|medspace|thickspace|space)\b/g, (_, cmd) => TEX_SPACE_MAP[cmd] || ' ');
+  s = s.replace(/\\([,:;! ])/g, (_, ch) => TEX_SPACE_MAP[ch] || '');
+  // Remaining \\ row breaks become line breaks.
+  s = s.replace(/\\\\/g, '\n');
+  // Remaining symbols / Greek letters / escaped punctuation.
+  s = s.replace(/\\([a-zA-Z]+|\S)/g, (_, cmd) => (
+    Object.prototype.hasOwnProperty.call(TEX_UNICODE_MAP, cmd) ? TEX_UNICODE_MAP[cmd] : cmd
+  ));
+  s = s.replace(/[{}]/g, '').replace(/\u0001/g, '{').replace(/\u0002/g, '}');
+  const lines = s.split('\n').map(line => line.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
+  const text = lines.join('\n');
+  return esc(text).replace(/\n/g, '<br>');
+}
+
 function renderMath(tex, display) {
   const raw = String(tex == null ? '' : tex).trim();
   if (window.katex && typeof window.katex.renderToString === 'function') {
     try {
       const html = window.katex.renderToString(raw, {
-        displayMode: !!display, throwOnError: false, strict: 'ignore',
+        displayMode: !!display, throwOnError: false, strict: false, trust: false,
       });
       return display ? `<div class="math-block">${html}</div>` : `<span class="math-inline">${html}</span>`;
     } catch (e) { /* fall through */ }
   }
   const cls = display ? 'math-block math-fallback' : 'math-inline math-fallback';
-  const delim = display ? '$$' : '$';
-  return `<span class="${cls}">${delim}${esc(raw)}${delim}</span>`;
+  return `<span class="${cls}">${fallbackTexToHTML(raw, display)}</span>`;
 }
 
 function renderInline(text, ctx) {
@@ -532,8 +620,13 @@ function renderInline(text, ctx) {
   let s = String(text);
   // Inline code first (protect contents from all other rules).
   s = s.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${esc(code)}</code>`));
-  // Inline math $...$
-  s = s.replace(/(?<!\\)\$(?!\$|\s)([^$\n]+?)(?<!\s)(?<!\\)\$/g, (_, tex) => stash(renderMath(tex, false)));
+  // TeX math: \(...\), \[...\], $$...$$ and $...$ are extracted and stashed
+  // BEFORE Markdown emphasis/link/escape rules so *, |, _, \\ inside formulas
+  // are never corrupted by Markdown parsing.
+  s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, tex) => stash(renderMath(tex, false)));
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => stash(renderMath(tex, true)));
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => stash(renderMath(tex, true)));
+  s = s.replace(/(?<!\\)\$(?!\$|\s)((?:\\[\s\S]|[^$\n])+?)(?<!\s)(?<!\\)\$/g, (_, tex) => stash(renderMath(tex, false)));
   // Images
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (_, alt, src, title) => {
     const url = resolveAssetUrl(src, ctx);
@@ -586,7 +679,37 @@ function splitTableRow(line) {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
   if (s.endsWith('|')) s = s.slice(0, -1);
-  return s.split('|').map(c => c.trim());
+  const cells = [];
+  let cur = '';
+  let inDollar = false;
+  let inDouble = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\' && i + 1 < s.length) {
+      cur += ch + s[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === '$' && s[i + 1] === '$' && !inDollar) {
+      cur += '$$';
+      i++;
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '$' && !inDouble) {
+      cur += ch;
+      inDollar = !inDollar;
+      continue;
+    }
+    if (ch === '|' && !inDollar && !inDouble) {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 function isTableSeparator(line) {
   if (!line || line.indexOf('-') < 0 || line.indexOf('|') < 0) return false;
@@ -615,6 +738,7 @@ function isBlockStart(line, next) {
   if (/^\s*$/.test(line)) return true;
   if (/^\s*(```+|~~~+)/.test(line)) return true;
   if (/^\s*\$\$/.test(line)) return true;
+  if (/^\s*\\\[/.test(line)) return true;
   if (/^\s{0,3}#{1,6}\s+/.test(line)) return true;
   if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) return true;
   if (/^\s{0,3}>\s?/.test(line)) return true;
@@ -668,6 +792,31 @@ function parseList(lines, start, ctx) {
   return { html, next: i };
 }
 
+// extractDelimitedMath collects a display-math block opened by open ($$ or \[)
+// and closed by close ($$ or \]) at the start of lines[start]. It supports
+// single-line and multi-line bodies and returns the index after the closing line.
+function extractDelimitedMath(lines, start, open, close) {
+  const line = lines[start];
+  const startIdx = line.indexOf(open);
+  const rest = line.slice(startIdx + open.length);
+  const sameIdx = rest.indexOf(close);
+  if (sameIdx >= 0) {
+    return { tex: rest.slice(0, sameIdx), leftover: rest.slice(sameIdx + close.length), next: start + 1 };
+  }
+  const buf = [];
+  if (rest.trim()) buf.push(rest);
+  for (let i = start + 1; i < lines.length; i++) {
+    const idx = lines[i].indexOf(close);
+    if (idx >= 0) {
+      const before = lines[i].slice(0, idx);
+      if (before.trim() || buf.length) buf.push(before);
+      return { tex: buf.join('\n'), leftover: lines[i].slice(idx + close.length), next: i + 1 };
+    }
+    buf.push(lines[i]);
+  }
+  return { tex: buf.join('\n'), leftover: '', next: lines.length };
+}
+
 function renderBlocks(lines, ctx) {
   const out = [];
   let i = 0;
@@ -690,22 +839,15 @@ function renderBlocks(lines, ctx) {
       out.push(renderCodeBlock(buf.join('\n'), langName));
       continue;
     }
-    // Display math block
-    if (/^\s*\$\$/.test(line)) {
-      const trimmed = line.trim();
-      if (trimmed.length > 4 && trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.indexOf('$$', 2) === trimmed.length - 2) {
-        out.push(renderMath(trimmed.slice(2, -2), true));
-        i++;
-        continue;
-      }
-      i++;
-      const buf = [];
-      while (i < lines.length) {
-        if (/^\s*\$\$\s*$/.test(lines[i])) { i++; break; }
-        buf.push(lines[i]);
-        i++;
-      }
-      out.push(renderMath(buf.join('\n'), true));
+    // Display math block: $$...$$ (single or multi-line) or \[...\]
+    if (/^\s*\$\$/.test(line) || /^\s*\\\[/.test(line)) {
+      const isDollar = /^\s*\$\$/.test(line);
+      const open = isDollar ? '$$' : '\\[';
+      const close = isDollar ? '$$' : '\\]';
+      const res = extractDelimitedMath(lines, i, open, close);
+      out.push(renderMath(res.tex, true));
+      if (res.leftover.trim()) out.push(`<p>${renderInline(res.leftover.trim(), ctx)}</p>`);
+      i = res.next;
       continue;
     }
     // Heading
@@ -1072,6 +1214,8 @@ function renderMain() {
 /* ------------------------------------------------------------------------- */
 function buildTreeLayout() {
   const nodes = state.nodes || [];
+  const orientation = state.treeOrientation === 'vertical' ? 'vertical' : 'horizontal';
+  const horizontal = orientation === 'horizontal';
   const byId = new Map(nodes.map(n => [n.id, n]));
   const cmp = (a, b) => (a.order_index - b.order_index) || (a.created_at - b.created_at) || String(a.id).localeCompare(String(b.id));
   let root = nodes.find(n => n.kind === 'root');
@@ -1079,7 +1223,7 @@ function buildTreeLayout() {
     const roots = nodes.filter(n => !n.parent_id || !byId.has(n.parent_id) || n.parent_id === n.id).sort(cmp);
     root = roots[0] || nodes[0];
   }
-  if (!root) return { items: [], edges: [], width: 1, height: 1, trunk: null };
+  if (!root) return { items: [], edges: [], width: 1, height: 1, trunk: null, orientation };
 
   const children = new Map();
   for (const n of nodes) {
@@ -1104,26 +1248,13 @@ function buildTreeLayout() {
     }
   }
 
-  const heightMemo = new Map();
-  function measureHeight(n) {
-    if (heightMemo.has(n.id)) return heightMemo.get(n.id);
-    const size = treeCardSize(n);
-    heightMemo.set(n.id, size.h);
-    const allKids = children.get(n.id) || [];
-    const kids = state.treeCollapsed.has(n.id) ? [] : allKids;
-    if (!kids.length) return size.h;
-    let total = size.h + TREE_BRANCH_GAP_Y;
-    kids.forEach((ch, i) => {
-      if (i > 0) total += TREE_SIBLING_GAP_Y;
-      total += measureHeight(ch);
-    });
-    heightMemo.set(n.id, total);
-    return total;
-  }
-
   const rootSize = treeCardSize(root);
   const rootKids = children.get(root.id) || [];
-  const rootItem = {
+  const rootItem = horizontal ? {
+    node: root, x: 0, y: -rootSize.h / 2, w: rootSize.w, h: rootSize.h, depth: 0, wing: 0,
+    hasChildren: rootKids.length > 0, directChildren: rootKids.length,
+    collapsed: state.treeCollapsed.has(root.id), chapterOrdinal: 0,
+  } : {
     node: root, x: -rootSize.w / 2, y: 0, w: rootSize.w, h: rootSize.h, depth: 0, wing: 0,
     hasChildren: rootKids.length > 0, directChildren: rootKids.length,
     collapsed: state.treeCollapsed.has(root.id), chapterOrdinal: 0,
@@ -1131,65 +1262,164 @@ function buildTreeLayout() {
   items.push(rootItem);
   itemByID.set(root.id, rootItem);
 
-  const branchAttachY = new Map();
-  const trunk = {
-    x: 0,
-    topY: rootSize.h,
-    bottomY: rootSize.h + TREE_SPINE_MIN_TAIL_Y,
-    activeToY: rootSize.h,
-  };
+  const branchAttach = new Map();
+  let trunk;
 
-  function placeSubtree(n, wing, chapterOrdinal, depth, topY) {
-    const size = treeCardSize(n);
-    const allKids = children.get(n.id) || [];
-    const collapsed = state.treeCollapsed.has(n.id);
-    const offset = TREE_SPINE_GAP_X + (depth - 1) * TREE_BRANCH_INDENT_X;
-    const x = wing > 0 ? offset : -offset - size.w;
-    const item = {
-      node: n, x, y: topY, w: size.w, h: size.h, depth, wing,
-      hasChildren: allKids.length > 0, directChildren: allKids.length,
-      collapsed, chapterOrdinal,
+  if (horizontal) {
+    // Horizontal central spine: measure visible subtree width bottom-up so later
+    // chapters shift cleanly right when an earlier chapter expands.
+    const widthMemo = new Map();
+    function measureWidth(n) {
+      if (widthMemo.has(n.id)) return widthMemo.get(n.id);
+      const size = treeCardSize(n);
+      widthMemo.set(n.id, size.w);
+      const allKids = children.get(n.id) || [];
+      const kids = state.treeCollapsed.has(n.id) ? [] : allKids;
+      if (!kids.length) return size.w;
+      let total = size.w + TREE_HBRANCH_GAP_X;
+      kids.forEach((ch, i) => {
+        if (i > 0) total += TREE_HSIBLING_GAP_X;
+        total += measureWidth(ch);
+      });
+      widthMemo.set(n.id, total);
+      return total;
+    }
+
+    const trunkStartX = rootItem.x + rootItem.w;
+    let trunkEndX = trunkStartX + TREE_HSPINE_MIN_TAIL_X;
+    let trunkActiveX = trunkStartX;
+
+    function placeSubtreeH(n, wing, chapterOrdinal, depth, leftX) {
+      const size = treeCardSize(n);
+      const allKids = children.get(n.id) || [];
+      const collapsed = state.treeCollapsed.has(n.id);
+      const offset = TREE_HSPINE_GAP_Y + (depth - 1) * TREE_HBRANCH_INDENT_Y;
+      const y = wing < 0 ? -offset - size.h : offset;
+      const item = {
+        node: n, x: leftX, y, w: size.w, h: size.h, depth, wing,
+        hasChildren: allKids.length > 0, directChildren: allKids.length,
+        collapsed, chapterOrdinal,
+      };
+      items.push(item);
+      itemByID.set(n.id, item);
+      if (!allKids.length || collapsed) return;
+      let childLeft = leftX + size.w + TREE_HBRANCH_GAP_X;
+      for (const ch of allKids) {
+        placeSubtreeH(ch, wing, chapterOrdinal, depth + 1, childLeft);
+        childLeft += measureWidth(ch) + TREE_HSIBLING_GAP_X;
+      }
+    }
+
+    if (!rootItem.collapsed && rootKids.length) {
+      let chapterOrd = 0;
+      let miscOrd = 0;
+      let bandLeft = trunkStartX + TREE_HCHAPTER_BAND_GAP_X;
+      let lastAttachX = trunkStartX;
+      for (const ch of rootKids) {
+        // Odd chapters branch upward (-1), even chapters downward (+1).
+        let wing = -1;
+        let ordinal = 0;
+        if (ch.kind === 'chapter') {
+          chapterOrd++;
+          ordinal = chapterOrd;
+          if (chapterOrd % 2 === 0) wing = 1;
+        } else {
+          miscOrd++;
+          if (miscOrd % 2 === 0) wing = 1;
+        }
+        let attachX = bandLeft - TREE_HCHAPTER_ATTACH_LEAD_X;
+        if (attachX < lastAttachX + 16) attachX = lastAttachX + 16;
+        branchAttach.set(ch.id, attachX);
+        lastAttachX = attachX;
+        placeSubtreeH(ch, wing, ordinal, 1, bandLeft);
+        bandLeft += measureWidth(ch) + TREE_HCHAPTER_BAND_GAP_X;
+      }
+      trunkEndX = lastAttachX + TREE_HSPINE_TAIL_X;
+      for (const ch of rootKids) {
+        if (activePath.has(ch.id)) {
+          trunkActiveX = branchAttach.get(ch.id);
+          break;
+        }
+      }
+    }
+    trunk = { x1: trunkStartX, y1: 0, x2: trunkEndX, y2: 0, ax: trunkActiveX, ay: 0, horizontal: true };
+  } else {
+    // Vertical central spine: measure visible subtree height bottom-up.
+    const heightMemo = new Map();
+    function measureHeight(n) {
+      if (heightMemo.has(n.id)) return heightMemo.get(n.id);
+      const size = treeCardSize(n);
+      heightMemo.set(n.id, size.h);
+      const allKids = children.get(n.id) || [];
+      const kids = state.treeCollapsed.has(n.id) ? [] : allKids;
+      if (!kids.length) return size.h;
+      let total = size.h + TREE_BRANCH_GAP_Y;
+      kids.forEach((ch, i) => {
+        if (i > 0) total += TREE_SIBLING_GAP_Y;
+        total += measureHeight(ch);
+      });
+      heightMemo.set(n.id, total);
+      return total;
+    }
+
+    const vTrunk = {
+      x1: 0, y1: rootSize.h, x2: 0, y2: rootSize.h + TREE_SPINE_MIN_TAIL_Y,
+      ax: 0, ay: rootSize.h, horizontal: false,
     };
-    items.push(item);
-    itemByID.set(n.id, item);
-    if (!allKids.length || collapsed) return;
-    let childTop = topY + size.h + TREE_BRANCH_GAP_Y;
-    for (const ch of allKids) {
-      placeSubtree(ch, wing, chapterOrdinal, depth + 1, childTop);
-      childTop += measureHeight(ch) + TREE_SIBLING_GAP_Y;
-    }
-  }
 
-  if (!rootItem.collapsed && rootKids.length) {
-    let chapterOrd = 0;
-    let miscOrd = 0;
-    let bandTop = rootSize.h + TREE_CHAPTER_BAND_GAP_Y;
-    let lastAttachY = rootSize.h;
-    for (const ch of rootKids) {
-      let wing = 1;
-      let ordinal = 0;
-      if (ch.kind === 'chapter') {
-        chapterOrd++;
-        ordinal = chapterOrd;
-        if (chapterOrd % 2 === 0) wing = -1;
-      } else {
-        miscOrd++;
-        if (miscOrd % 2 === 0) wing = -1;
-      }
-      let attachY = bandTop - TREE_CHAPTER_ATTACH_LEAD_Y;
-      if (attachY < lastAttachY + 16) attachY = lastAttachY + 16;
-      branchAttachY.set(ch.id, attachY);
-      lastAttachY = attachY;
-      placeSubtree(ch, wing, ordinal, 1, bandTop);
-      bandTop += measureHeight(ch) + TREE_CHAPTER_BAND_GAP_Y;
-    }
-    trunk.bottomY = lastAttachY + TREE_SPINE_TAIL_Y;
-    for (const ch of rootKids) {
-      if (activePath.has(ch.id)) {
-        trunk.activeToY = branchAttachY.get(ch.id);
-        break;
+    function placeSubtree(n, wing, chapterOrdinal, depth, topY) {
+      const size = treeCardSize(n);
+      const allKids = children.get(n.id) || [];
+      const collapsed = state.treeCollapsed.has(n.id);
+      const offset = TREE_SPINE_GAP_X + (depth - 1) * TREE_BRANCH_INDENT_X;
+      const x = wing > 0 ? offset : -offset - size.w;
+      const item = {
+        node: n, x, y: topY, w: size.w, h: size.h, depth, wing,
+        hasChildren: allKids.length > 0, directChildren: allKids.length,
+        collapsed, chapterOrdinal,
+      };
+      items.push(item);
+      itemByID.set(n.id, item);
+      if (!allKids.length || collapsed) return;
+      let childTop = topY + size.h + TREE_BRANCH_GAP_Y;
+      for (const ch of allKids) {
+        placeSubtree(ch, wing, chapterOrdinal, depth + 1, childTop);
+        childTop += measureHeight(ch) + TREE_SIBLING_GAP_Y;
       }
     }
+
+    if (!rootItem.collapsed && rootKids.length) {
+      let chapterOrd = 0;
+      let miscOrd = 0;
+      let bandTop = rootSize.h + TREE_CHAPTER_BAND_GAP_Y;
+      let lastAttachY = rootSize.h;
+      for (const ch of rootKids) {
+        let wing = 1;
+        let ordinal = 0;
+        if (ch.kind === 'chapter') {
+          chapterOrd++;
+          ordinal = chapterOrd;
+          if (chapterOrd % 2 === 0) wing = -1;
+        } else {
+          miscOrd++;
+          if (miscOrd % 2 === 0) wing = -1;
+        }
+        let attachY = bandTop - TREE_CHAPTER_ATTACH_LEAD_Y;
+        if (attachY < lastAttachY + 16) attachY = lastAttachY + 16;
+        branchAttach.set(ch.id, attachY);
+        lastAttachY = attachY;
+        placeSubtree(ch, wing, ordinal, 1, bandTop);
+        bandTop += measureHeight(ch) + TREE_CHAPTER_BAND_GAP_Y;
+      }
+      vTrunk.y2 = lastAttachY + TREE_SPINE_TAIL_Y;
+      for (const ch of rootKids) {
+        if (activePath.has(ch.id)) {
+          vTrunk.ay = branchAttach.get(ch.id);
+          break;
+        }
+      }
+    }
+    trunk = vTrunk;
   }
 
   // Shift world coordinates so the canvas starts at (0, 0).
@@ -1200,8 +1430,11 @@ function buildTreeLayout() {
   }
   const shiftX = -minX, shiftY = -minY;
   for (const it of items) { it.x += shiftX; it.y += shiftY; }
-  trunk.x += shiftX; trunk.topY += shiftY; trunk.bottomY += shiftY; trunk.activeToY += shiftY;
-  for (const [id, y] of branchAttachY) branchAttachY.set(id, y + shiftY);
+  trunk.x1 += shiftX; trunk.y1 += shiftY;
+  trunk.x2 += shiftX; trunk.y2 += shiftY;
+  trunk.ax += shiftX; trunk.ay += shiftY;
+  const attachShift = horizontal ? shiftX : shiftY;
+  for (const [id, v] of branchAttach) branchAttach.set(id, v + attachShift);
 
   const edges = [];
   for (const item of items) {
@@ -1212,10 +1445,38 @@ function buildTreeLayout() {
     const parentItem = itemByID.get(pid);
     if (!parentItem) continue;
     let fx, fy, tx, ty, c1x, c1y, c2x, c2y;
-    if (parentItem.wing === 0) {
+    if (horizontal) {
+      if (parentItem.wing === 0) {
+        // Chapter branch leaves the horizontal spine at (attachX, 0) and curves
+        // rightward/outward into the card's inner edge (bottom for up, top for down).
+        fx = branchAttach.has(n.id) ? branchAttach.get(n.id) : trunk.x1;
+        fy = trunk.y1;
+        tx = item.x + item.w * 0.42;
+        ty = item.wing < 0 ? item.y + item.h : item.y;
+        const dx = tx - fx;
+        const dy = ty - fy;
+        c1x = fx + dx * 0.55; c1y = fy;
+        c2x = tx; c2y = fy + dy * 0.65;
+      } else {
+        // Section/fork branch cascades rightward and outward in the parent's wing.
+        fx = parentItem.x + parentItem.w;
+        tx = item.x;
+        if (item.wing < 0) {
+          fy = parentItem.y + parentItem.h - 26;
+          ty = item.y + item.h - 26;
+        } else {
+          fy = parentItem.y + 26;
+          ty = item.y + 26;
+        }
+        const dx = tx - fx;
+        const dy = ty - fy;
+        c1x = fx + dx * 0.45; c1y = fy + dy * 0.15;
+        c2x = tx - dx * 0.45; c2y = ty - dy * 0.05;
+      }
+    } else if (parentItem.wing === 0) {
       // Chapter branch leaves the vertical spine at X=0 and curves outward/down into the card.
-      fx = trunk.x;
-      fy = branchAttachY.has(n.id) ? branchAttachY.get(n.id) : trunk.topY;
+      fx = trunk.x1;
+      fy = branchAttach.has(n.id) ? branchAttach.get(n.id) : trunk.y1;
       tx = item.wing > 0 ? item.x : item.x + item.w;
       ty = item.y + item.h * 0.42;
       const dx = tx - fx;
@@ -1249,12 +1510,12 @@ function buildTreeLayout() {
     });
   }
 
-  let width = 0, height = trunk.bottomY;
+  let width = Math.max(trunk.x1, trunk.x2, 1), height = Math.max(trunk.y1, trunk.y2, 1);
   for (const it of items) {
     width = Math.max(width, it.x + it.w);
     height = Math.max(height, it.y + it.h);
   }
-  return { items, edges, width: Math.max(width, 1), height: Math.max(height, 1), trunk };
+  return { items, edges, width: Math.max(width, 1), height: Math.max(height, 1), trunk, orientation };
 }
 
 function renderTreeView() {
@@ -1267,11 +1528,12 @@ function renderTreeView() {
   let spineHTML = '';
   if (layout.trunk) {
     const tr = layout.trunk;
-    spineHTML = `<line class="tree-spine" x1="${tr.x}" y1="${tr.topY}" x2="${tr.x}" y2="${tr.bottomY}"/>`;
-    if (tr.activeToY > tr.topY + 0.5) {
-      spineHTML += `<line class="tree-spine active" x1="${tr.x}" y1="${tr.topY}" x2="${tr.x}" y2="${tr.activeToY}"/>`;
+    spineHTML = `<line class="tree-spine" x1="${tr.x1}" y1="${tr.y1}" x2="${tr.x2}" y2="${tr.y2}"/>`;
+    const activeLen = Math.hypot(tr.ax - tr.x1, tr.ay - tr.y1);
+    if (activeLen > 0.5) {
+      spineHTML += `<line class="tree-spine active" x1="${tr.x1}" y1="${tr.y1}" x2="${tr.ax}" y2="${tr.ay}"/>`;
     }
-    spineHTML += `<circle class="tree-spine-cap" cx="${tr.x}" cy="${tr.bottomY}" r="2.4"/>`;
+    spineHTML += `<circle class="tree-spine-cap" cx="${tr.x2}" cy="${tr.y2}" r="2.4"/>`;
   }
   const edgesHTML = layout.edges.map(e => {
     const cls = [e.isFork ? 'fork' : '', e.active ? 'active' : ''].filter(Boolean).join(' ');
@@ -1339,13 +1601,16 @@ function renderTreeView() {
       ${inner}
     </div>`;
   }).join('');
+  const orientBtn = layout.orientation === 'vertical' ? t('treeTurnHorizontal') : t('treeTurnVertical');
+  const treeHint = layout.orientation === 'vertical' ? t('treeHintVertical') : t('treeHintHorizontal');
   main.innerHTML = `<div class="tree-view">
     <div class="tree-toolbar">
       <button class="btn" data-action="tree-fit">${esc(t('treeFit'))}</button>
       <button class="btn" data-action="tree-center">${esc(t('treeCenter'))}</button>
+      <button class="btn" data-action="tree-orientation">${esc(orientBtn)}</button>
       <button class="btn" data-action="tree-expand">${esc(t('treeExpand'))}</button>
       <button class="btn" data-action="tree-collapse">${esc(t('treeCollapse'))}</button>
-      <span class="tree-hint">${esc(t('treeHint'))}</span>
+      <span class="tree-hint">${esc(treeHint)}</span>
     </div>
     <div class="tree-viewport" id="tree-viewport">
       <div class="tree-canvas" id="tree-canvas" style="width:${Math.max(layout.width, 1)}px;height:${Math.max(layout.height, 1)}px;">
@@ -1380,10 +1645,15 @@ function fitTree() {
   const zx = availW / Math.max(layout.width, 1);
   const zy = availH / Math.max(layout.height, 1);
   let zoom = Math.min(zx, zy, 1);
-  // Prefer a comfortable readable zoom (~0.85-1.0) for tall vertical trees instead
-  // of shrinking cards to microscopic size; anchor the tree near the top-center.
-  if (zoom < 0.85 && zy < 0.85 && zx >= 0.85) zoom = 0.85;
-  zoom = clamp(zoom, 0.3, 1.2);
+  if (layout.orientation === 'horizontal') {
+    // Horizontal trees use wide desktop viewports: fit the full span across the canvas.
+    zoom = clamp(zoom, 0.3, 1.2);
+  } else {
+    // Prefer a comfortable readable zoom (~0.85-1.0) for tall vertical trees instead
+    // of shrinking cards to microscopic size; anchor the tree near the top-center.
+    if (zoom < 0.85 && zy < 0.85 && zx >= 0.85) zoom = 0.85;
+    zoom = clamp(zoom, 0.3, 1.2);
+  }
   state.treeZoom = zoom;
   const contentH = layout.height * zoom;
   const below = availH - contentH;
@@ -3043,6 +3313,13 @@ async function handleAction(action, el, e) {
     case 'open-search': openSearch(); break;
     case 'tree-fit': fitTree(); break;
     case 'tree-center': centerTreeOnActive(); break;
+    case 'tree-orientation': {
+      state.treeOrientation = state.treeOrientation === 'vertical' ? 'horizontal' : 'vertical';
+      localStorage.setItem('forklearn-tree-orientation', state.treeOrientation);
+      state.treeNeedsFit = true;
+      renderMain();
+      break;
+    }
     case 'tree-expand':
       state.treeCollapsed = new Set();
       renderMain();

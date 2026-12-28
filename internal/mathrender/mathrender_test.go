@@ -2,6 +2,7 @@ package mathrender
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 
@@ -129,6 +130,227 @@ func TestConcurrentCacheAccess(t *testing.T) {
 	hits, misses, _ := r.Stats()
 	if hits == 0 || misses == 0 {
 		t.Fatalf("expected both hits and misses under concurrent access, got hits=%d misses=%d", hits, misses)
+	}
+}
+
+const (
+	testBecauseFormula = `\because\ S\Rightarrow Ux,\quad S\Rightarrow Ux\Rightarrow Szx`
+	testGrammarFormula = "P=\\left\\{\n\\begin{aligned}\nE&\\to E+T\\mid T\\\\\nT&\\to T*F\\mid F\\\\\nF&\\to P\\uparrow F\\mid P\\\\\nP&\\to (E)\\mid i\n\\end{aligned}\n\\right\\}"
+)
+
+func collectTextOps(box *LayoutBox) []drawOp {
+	if box == nil {
+		return nil
+	}
+	var out []drawOp
+	for _, op := range box.Ops {
+		if op.kind == opText {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
+func TestBecauseAndGrammarAlignedFormulas(t *testing.T) {
+	r := NewRenderer(32)
+
+	// 1) \because, \ , \Rightarrow, \quad inline formula (Compiler Principles excerpt).
+	box, ok := r.Layout(testBecauseFormula, 15, 1.0, false, false)
+	if !ok || box == nil {
+		t.Fatalf("expected %q to compile and lay out cleanly", testBecauseFormula)
+	}
+	if box.Width <= 0 || box.Height+box.Depth <= 0 || len(box.Ops) == 0 {
+		t.Fatalf("invalid geometry for because formula: w=%.2f h=%.2f d=%.2f ops=%d", box.Width, box.Height, box.Depth, len(box.Ops))
+	}
+	for _, glyph := range []string{"∵", "⇒"} {
+		if _, found := findTextOp(box, glyph); !found {
+			t.Fatalf("expected glyph %q in because formula ops, got %+v", glyph, collectTextOps(box))
+		}
+	}
+	if _, ok := r.InlineMath(testBecauseFormula, 14); !ok {
+		t.Fatalf("expected InlineMath to accept because formula")
+	}
+
+	// 2) Grammar production block wrapped in stretchy \left\{ ... \right\} with aligned rows.
+	ast, err := parseTeX(testGrammarFormula)
+	if err != nil {
+		t.Fatalf("expected grammar formula to parse cleanly, err=%v", err)
+	}
+	// Locate the aligned matrix inside the \left\{ ... \right\} delimiter node.
+	var mat *mathNode
+	var delim *mathNode
+	var walk func(n *mathNode)
+	walk = func(n *mathNode) {
+		if n == nil {
+			return
+		}
+		if n.kind == nodeDelim && n.num != nil && n.num.kind == nodeMatrix {
+			delim = n
+			mat = n.num
+		}
+		walk(n.num)
+		walk(n.den)
+		walk(n.sub)
+		walk(n.sup)
+		for _, c := range n.children {
+			walk(c)
+		}
+	}
+	walk(ast)
+	if mat == nil || delim == nil {
+		t.Fatalf("expected a \\left...\\right delimiter wrapping an aligned matrix")
+	}
+	if delim.left != "{" || delim.right != "}" {
+		t.Fatalf("expected stretchy curly braces, got left=%q right=%q", delim.left, delim.right)
+	}
+	if len(mat.rows) != 4 {
+		t.Fatalf("expected 4 aligned rows for the grammar productions, got %d", len(mat.rows))
+	}
+	for i, row := range mat.rows {
+		if len(row) != 2 {
+			t.Fatalf("row %d: expected 2 aligned columns split at &, got %d", i, len(row))
+		}
+	}
+
+	box, ok = r.Layout(testGrammarFormula, 15, 1.0, false, true)
+	if !ok || box == nil {
+		t.Fatalf("expected grammar formula to lay out cleanly")
+	}
+	if box.Width <= 0 || len(box.Ops) == 0 {
+		t.Fatalf("invalid grammar formula geometry: %+v", box)
+	}
+	for _, glyph := range []string{"→", "∣", "↑", "*"} {
+		if _, found := findTextOp(box, glyph); !found {
+			t.Fatalf("expected glyph %q in grammar formula ops, got %+v", glyph, collectTextOps(box))
+		}
+	}
+	// Four aligned rows must produce at least four distinct text baselines.
+	baselines := map[int]bool{}
+	for _, op := range collectTextOps(box) {
+		baselines[int(math.Round(float64(op.y)))] = true
+	}
+	if len(baselines) < 4 {
+		t.Fatalf("expected >= 4 distinct text baselines for 4 aligned rows, got %d (%v)", len(baselines), baselines)
+	}
+	// Multi-row content makes the formula substantially taller than a single line.
+	if box.Height+box.Depth < 60 {
+		t.Fatalf("expected multi-row aligned formula to be tall, got h=%.2f d=%.2f", box.Height, box.Depth)
+	}
+	// Stretched curly braces emit tall polylines that span the multi-line body.
+	bracePolys := 0
+	maxSpan := float32(0)
+	for _, op := range box.Ops {
+		if op.kind == opPolyline && len(op.pts) >= 7 {
+			minY, maxY := float32(1e9), float32(-1e9)
+			for _, pt := range op.pts {
+				if pt[1] < minY {
+					minY = pt[1]
+				}
+				if pt[1] > maxY {
+					maxY = pt[1]
+				}
+			}
+			if maxY-minY > 45 {
+				bracePolys++
+				if maxY-minY > maxSpan {
+					maxSpan = maxY - minY
+				}
+			}
+		}
+	}
+	if bracePolys < 2 {
+		t.Fatalf("expected stretched left/right curly brace polylines, got %d (maxSpan=%.1f)", bracePolys, maxSpan)
+	}
+}
+
+func TestAlignedColumnsRightLeftAndEnvironments(t *testing.T) {
+	r := NewRenderer(32)
+
+	// aligned: first column right-aligned, second column left-aligned.
+	box, ok := r.Layout("\\begin{aligned}a&=b\\\\long&=c\\end{aligned}", 16, 1.0, false, true)
+	if !ok || box == nil {
+		t.Fatalf("expected aligned env to lay out")
+	}
+	shortA, okA := findTextOp(box, "a")
+	firstLong, okL := findTextOp(box, "l")
+	if !okA || !okL {
+		t.Fatalf("missing aligned column ops: %+v", collectTextOps(box))
+	}
+	if !(shortA.x > firstLong.x) {
+		t.Fatalf("expected right-aligned first column: short 'a' x=%.2f should be right of 'l' x=%.2f", shortA.x, firstLong.x)
+	}
+	bOp, okB := findTextOp(box, "b")
+	cOp, okC := findTextOp(box, "c")
+	if !okB || !okC {
+		t.Fatalf("missing second column ops")
+	}
+	if math.Abs(float64(bOp.x-cOp.x)) > 0.01 {
+		t.Fatalf("expected left-aligned second column to share x: b=%.2f c=%.2f", bOp.x, cOp.x)
+	}
+
+	// Row break with optional spacing must not swallow the next row.
+	spaced, ok := r.Layout("\\begin{aligned}a&=b\\\\[6pt]c&=d\\end{aligned}", 15, 1.0, false, true)
+	if !ok || spaced == nil {
+		t.Fatalf("expected aligned env with \\\\[6pt] spacing to lay out")
+	}
+	if _, found := findTextOp(spaced, "c"); !found {
+		t.Fatalf("expected row after \\\\[6pt] to render, ops=%+v", collectTextOps(spaced))
+	}
+
+	envCases := []struct {
+		name string
+		tex  string
+	}{
+		{"cases", `f(x)=\begin{cases} x^2 & x\ge 0 \\ -x & x<0 \end{cases}`},
+		{"pmatrix", `\begin{pmatrix} a & b \\ c & d \end{pmatrix}`},
+		{"bmatrix", `\begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}`},
+		{"Bmatrix", `\begin{Bmatrix} 1 & 2 \end{Bmatrix}`},
+		{"vmatrix", `\begin{vmatrix} a & b \\ c & d \end{vmatrix}`},
+		{"Vmatrix", `\begin{Vmatrix} a & b \end{Vmatrix}`},
+		{"array", `\begin{array}{lcr} a & b & c \\ d & e & f \end{array}`},
+		{"align", `\begin{align} a &= b \\ c &= d \end{align}`},
+		{"align_star", `\begin{align*} a &= b \\ c &= d \end{align*}`},
+		{"gathered", `\begin{gathered} a+b \\ c+d \end{gathered}`},
+		{"gather", `\begin{gather} a+b \\ c+d \end{gather}`},
+		{"split", `\begin{split} a &= b \\ c &= d \end{split}`},
+		{"left_dot_right", `\left. \frac{a}{b} \right|_0^1`},
+		{"mathit_operatorname", `\mathit{abc} + \operatorname{softmax}(x)`},
+		{"spacing_and_arrows", `\because\ x \therefore y \iff z \implies w \mapsto v \downarrow \updownarrow \Uparrow`},
+		{"accent_range", `\overline{AB} + \underline{CD} + \hat{x} + \tilde{y} + \vec{v} + \dot{z}`},
+		{"relations", `a \neq b \le c \ge d \equiv e \approx f \sim g \propto h \vdash i \models j`},
+	}
+	for _, tc := range envCases {
+		t.Run(tc.name, func(t *testing.T) {
+			box, ok := r.Layout(tc.tex, 15, 1.0, false, true)
+			if !ok || box == nil {
+				t.Fatalf("expected %q to compile and lay out", tc.tex)
+			}
+			if box.Width <= 0 || box.Height+box.Depth <= 0 || len(box.Ops) == 0 {
+				t.Fatalf("invalid box for %q: %+v", tc.tex, box)
+			}
+		})
+	}
+}
+
+func TestMarkdownPipelineRendersBecauseAndGrammarFormulas(t *testing.T) {
+	r := NewRenderer(64)
+	opts := markdown.Options{
+		Extensions: parser.Default | parser.ExtDollarMath,
+		InlineMath: r.InlineMath,
+		Math: func(tex string) {
+			r.RenderBlock(tex, nil)
+		},
+	}
+	src := "行内推导：$" + testBecauseFormula + "$\n\n" +
+		"$$" + testGrammarFormula + "$$\n\n" +
+		"\\[\n" + testGrammarFormula + "\n\\]\n"
+	tt := ui.NewTester(func() {
+		markdown.View(src, &opts)
+	}, 760, 900)
+	defer tt.Close()
+	tt.Frame()
+	if tt.HasText("TeX 源码") {
+		t.Fatalf("expected all LaTeX formulas to render, but fallback TeX source appeared: %q", tt.Texts())
 	}
 }
 

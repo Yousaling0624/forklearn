@@ -7,6 +7,7 @@ import (
 	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
+	"forklearn/internal/tree"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -31,7 +32,10 @@ func (a *App) renderStatusBar() {
 				return msg
 			}
 			if a.ViewMode.Get() == ViewModeTree {
-				return i18n.T("主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放")
+				if a.TreeOrientation.Get() == tree.OrientationVertical {
+					return i18n.T("主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放")
+				}
+				return i18n.T("主干横向延伸 · 章节上下交替生长 · 拖拽平移 · 滚轮缩放")
 			}
 			c := a.ActiveCourse.Get()
 			if c.ID == "" {

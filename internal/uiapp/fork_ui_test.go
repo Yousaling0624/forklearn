@@ -10,6 +10,7 @@ import (
 
 	"forklearn/internal/ai"
 	"forklearn/internal/model"
+	"forklearn/internal/tree"
 	"forklearn/internal/uiapp"
 
 	"github.com/egoist/mygo/ui"
@@ -67,8 +68,14 @@ func TestTreeCanvasPanZoomCollapseAndCenter(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	if !tt.HasText("主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放") {
+	if !tt.HasText("主干横向延伸 · 章节上下交替生长 · 拖拽平移 · 滚轮缩放") {
 		t.Fatalf("expected GPU tree canvas control bar text, got %q", tt.Texts())
+	}
+	if app.TreeOrientation.Peek() != tree.OrientationHorizontal {
+		t.Fatalf("expected desktop learning tree to default to horizontal, got %q", app.TreeOrientation.Peek())
+	}
+	if app.ComputeTreeLayout().Orientation != tree.OrientationHorizontal {
+		t.Fatalf("expected default layout to be horizontal")
 	}
 
 	// Chapters start collapsed by default: only root + chapters are visible.
@@ -165,6 +172,36 @@ func TestTreeCanvasPanZoomCollapseAndCenter(t *testing.T) {
 	if math.Abs(float64(app.TreePanX.Peek()+cx*zoom)) > 0.01 || math.Abs(float64(app.TreePanY.Peek()+cy*zoom)) > 0.01 {
 		t.Fatalf("expected CenterActiveNode pan (-cx*zoom, -cy*zoom)=(%.2f, %.2f), got (%.2f, %.2f)",
 			-cx*zoom, -cy*zoom, app.TreePanX.Peek(), app.TreePanY.Peek())
+	}
+
+	// One-click orientation toggle: horizontal -> vertical -> horizontal, re-fitting each time.
+	if err := tt.Click("切换竖向"); err != nil {
+		t.Fatalf("expected to click 切换竖向 button: %v", err)
+	}
+	tt.Frame()
+	if app.TreeOrientation.Peek() != tree.OrientationVertical {
+		t.Fatalf("expected 切换竖向 to switch orientation to vertical, got %q", app.TreeOrientation.Peek())
+	}
+	verticalLayout := app.ComputeTreeLayout()
+	if verticalLayout.Orientation != tree.OrientationVertical || verticalLayout.Trunk.Horizontal {
+		t.Fatalf("expected vertical spine layout after toggle, got %q horizontalTrunk=%v", verticalLayout.Orientation, verticalLayout.Trunk.Horizontal)
+	}
+	if !tt.HasText("已切换为竖向布局") {
+		t.Fatalf("expected vertical switch status after toggling vertical, got %q", tt.Texts())
+	}
+	if !tt.HasText("切换横向") {
+		t.Fatalf("expected toolbar button to read 切换横向 in vertical mode, got %q", tt.Texts())
+	}
+	if err := tt.Click("切换横向"); err != nil {
+		t.Fatalf("expected to click 切换横向 button: %v", err)
+	}
+	tt.Frame()
+	if app.TreeOrientation.Peek() != tree.OrientationHorizontal {
+		t.Fatalf("expected 切换横向 to switch orientation back to horizontal, got %q", app.TreeOrientation.Peek())
+	}
+	horizontalLayout := app.ComputeTreeLayout()
+	if horizontalLayout.Orientation != tree.OrientationHorizontal || !horizontalLayout.Trunk.Horizontal {
+		t.Fatalf("expected horizontal spine layout after toggle back, got %q horizontalTrunk=%v", horizontalLayout.Orientation, horizontalLayout.Trunk.Horizontal)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

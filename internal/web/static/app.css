@@ -300,6 +300,7 @@ img { max-width: 100%; }
   z-index: 20;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   border-radius: 10px;
@@ -919,7 +920,8 @@ img { max-width: 100%; }
   border-radius: 5px;
   padding: 1px 4px;
 }
-.math-block.math-fallback { display: block; padding: 8px; text-align: center; }
+.math-block.math-fallback { display: block; padding: 8px; text-align: left; line-height: 1.85; overflow-x: auto; }
+.math-inline.math-fallback { line-height: 1.5; }
 
 /* ------------------------------------------------------------------ */
 /* Bubbles                                                             */

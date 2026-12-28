@@ -656,10 +656,21 @@ func layoutDelim(n *mathNode, fontSize float32, display bool) *LayoutBox {
 		if d == "" {
 			return 0
 		}
-		if d == "‖" {
-			return fontSize * 0.44
+		base := fontSize * 0.36
+		switch d {
+		case "‖", "∥":
+			base = fontSize * 0.44
+		case "{", "}":
+			base = fontSize * 0.44
 		}
-		return fontSize * 0.36
+		// Stretch delimiters horizontally as they grow to hug tall multi-row bodies.
+		if fullH > fontSize*1.5 {
+			base += (fullH - fontSize*1.5) * 0.11
+			if maxW := fontSize * 0.78; base > maxW {
+				base = maxW
+			}
+		}
+		return base
 	}
 	lw := delimW(n.left)
 	rw := delimW(n.right)
@@ -689,11 +700,13 @@ func drawDelimOps(d string, x, y, w, h, fontSize float32) []drawOp {
 			kind:    opPolyline,
 			strokeW: sw,
 			pts: [][2]float32{
-				{x + w*0.78, y + h*0.04},
-				{x + w*0.42, y + h*0.24},
-				{x + w*0.28, y + h*0.50},
-				{x + w*0.42, y + h*0.76},
-				{x + w*0.78, y + h*0.96},
+				{x + w*0.80, y + h*0.02},
+				{x + w*0.58, y + h*0.12},
+				{x + w*0.38, y + h*0.28},
+				{x + w*0.26, y + h*0.50},
+				{x + w*0.38, y + h*0.72},
+				{x + w*0.58, y + h*0.88},
+				{x + w*0.80, y + h*0.98},
 			},
 		}}
 	case ")":
@@ -701,11 +714,13 @@ func drawDelimOps(d string, x, y, w, h, fontSize float32) []drawOp {
 			kind:    opPolyline,
 			strokeW: sw,
 			pts: [][2]float32{
-				{x + w*0.22, y + h*0.04},
-				{x + w*0.58, y + h*0.24},
-				{x + w*0.72, y + h*0.50},
-				{x + w*0.58, y + h*0.76},
-				{x + w*0.22, y + h*0.96},
+				{x + w*0.20, y + h*0.02},
+				{x + w*0.42, y + h*0.12},
+				{x + w*0.62, y + h*0.28},
+				{x + w*0.74, y + h*0.50},
+				{x + w*0.62, y + h*0.72},
+				{x + w*0.42, y + h*0.88},
+				{x + w*0.20, y + h*0.98},
 			},
 		}}
 	case "[":
@@ -735,13 +750,17 @@ func drawDelimOps(d string, x, y, w, h, fontSize float32) []drawOp {
 			kind:    opPolyline,
 			strokeW: sw,
 			pts: [][2]float32{
-				{x + w*0.82, y + h*0.04},
-				{x + w*0.52, y + h*0.12},
-				{x + w*0.52, y + h*0.42},
-				{x + w*0.20, y + h*0.50},
-				{x + w*0.52, y + h*0.58},
-				{x + w*0.52, y + h*0.88},
-				{x + w*0.82, y + h*0.96},
+				{x + w*0.88, y + h*0.02},
+				{x + w*0.66, y + h*0.08},
+				{x + w*0.54, y + h*0.20},
+				{x + w*0.54, y + h*0.40},
+				{x + w*0.42, y + h*0.47},
+				{x + w*0.22, y + h*0.50},
+				{x + w*0.42, y + h*0.53},
+				{x + w*0.54, y + h*0.60},
+				{x + w*0.54, y + h*0.80},
+				{x + w*0.66, y + h*0.92},
+				{x + w*0.88, y + h*0.98},
 			},
 		}}
 	case "}":
@@ -749,13 +768,17 @@ func drawDelimOps(d string, x, y, w, h, fontSize float32) []drawOp {
 			kind:    opPolyline,
 			strokeW: sw,
 			pts: [][2]float32{
-				{x + w*0.18, y + h*0.04},
-				{x + w*0.48, y + h*0.12},
-				{x + w*0.48, y + h*0.42},
-				{x + w*0.80, y + h*0.50},
-				{x + w*0.48, y + h*0.58},
-				{x + w*0.48, y + h*0.88},
-				{x + w*0.18, y + h*0.96},
+				{x + w*0.12, y + h*0.02},
+				{x + w*0.34, y + h*0.08},
+				{x + w*0.46, y + h*0.20},
+				{x + w*0.46, y + h*0.40},
+				{x + w*0.58, y + h*0.47},
+				{x + w*0.78, y + h*0.50},
+				{x + w*0.58, y + h*0.53},
+				{x + w*0.46, y + h*0.60},
+				{x + w*0.46, y + h*0.80},
+				{x + w*0.34, y + h*0.92},
+				{x + w*0.12, y + h*0.98},
 			},
 		}}
 	case "|":
@@ -881,6 +904,12 @@ func layoutMatrix(n *mathNode, fontSize float32, display bool) *LayoutBox {
 
 	colGap := fontSize * 0.65
 	rowGap := fontSize * 0.35
+	switch n.text {
+	case "aligned", "align", "align*", "alignedat", "alignedat*", "split", "eqnarray", "eqnarray*":
+		colGap = fontSize * 0.22
+	case "cases", "dcases", "rcases":
+		colGap = fontSize * 0.75
+	}
 	var totalW, totalH float32
 	for j, w := range colW {
 		totalW += w
@@ -906,7 +935,7 @@ func layoutMatrix(n *mathNode, fontSize float32, display bool) *LayoutBox {
 	for i, row := range grid {
 		var x float32
 		for j, cb := range row {
-			dx := x + (colW[j]-cb.Width)/2
+			dx := x + matrixColumnOffset(n, j, colW[j], cb.Width)
 			dy := y + (rowH[i] - cb.Height)
 			cb.shift(dx, dy)
 			out.Ops = append(out.Ops, cb.Ops...)
@@ -915,6 +944,44 @@ func layoutMatrix(n *mathNode, fontSize float32, display bool) *LayoutBox {
 		y += rowH[i] + rowD[i] + rowGap
 	}
 	return out
+}
+
+// matrixColumnAlign returns 0 = left, 1 = center, 2 = right for column j of an
+// environment node. aligned/align/split alternate right/left columns so the
+// relation column lines up after the aligned left-hand sides.
+func matrixColumnAlign(n *mathNode, j int) int {
+	switch n.text {
+	case "aligned", "align", "align*", "alignedat", "alignedat*", "split", "eqnarray", "eqnarray*":
+		if j%2 == 0 {
+			return 2
+		}
+		return 0
+	case "cases", "dcases", "rcases":
+		return 0
+	case "array":
+		if j < len(n.alignSpec) {
+			switch n.alignSpec[j] {
+			case 'l':
+				return 0
+			case 'r':
+				return 2
+			}
+		}
+		return 1
+	default:
+		return 1
+	}
+}
+
+func matrixColumnOffset(n *mathNode, j int, colW, cellW float32) float32 {
+	switch matrixColumnAlign(n, j) {
+	case 0:
+		return 0
+	case 2:
+		return colW - cellW
+	default:
+		return (colW - cellW) / 2
+	}
 }
 
 func max32(a, b float32) float32 {

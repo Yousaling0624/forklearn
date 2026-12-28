@@ -141,6 +141,7 @@ type appCurriculumState struct {
 type appTreeForkState struct {
 	TreeCollapsed        *ui.Signal[map[string]bool]
 	OutlineCollapsed     *ui.Signal[map[string]bool]
+	TreeOrientation      *ui.Signal[tree.TreeOrientation]
 	TreePanX             *ui.Signal[float32]
 	TreePanY             *ui.Signal[float32]
 	TreeZoom             *ui.Signal[float32]
@@ -356,6 +357,7 @@ func (a *App) initState(in appStateInit) {
 	a.appTreeForkState = appTreeForkState{
 		TreeCollapsed:        ui.NewSignalFunc(cloneBoolMap(defaultCollapsed), boolMapEqual),
 		OutlineCollapsed:     ui.NewSignalFunc(cloneBoolMap(defaultCollapsed), boolMapEqual),
+		TreeOrientation:      ui.NewSignal(tree.OrientationHorizontal),
 		TreePanX:             ui.NewSignal[float32](0),
 		TreePanY:             ui.NewSignal[float32](0),
 		TreeZoom:             ui.NewSignal[float32](1.0),

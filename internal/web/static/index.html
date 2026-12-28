@@ -6,8 +6,53 @@
   <title>ForkLearn</title>
   <link rel="icon" type="image/png" href="/favicon.ico">
   <link rel="stylesheet" href="/static/app.css">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" onerror="window.__katexFailed=true">
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous" onerror="window.__katexFailed=true" onload="window.dispatchEvent(new Event('katex-ready'))"></script>
+  <script>
+  // Load KaTeX with multi-CDN fallback (China-friendly order for zh browsers).
+  (function () {
+    var version = '0.16.11';
+    var zh = /^zh/i.test(navigator.language || '');
+    var cdns = [
+      'https://registry.npmmirror.com/katex/' + version + '/files/dist/',
+      'https://cdn.bootcdn.net/ajax/libs/KaTeX/' + version + '/',
+      'https://cdn.jsdelivr.net/npm/katex@' + version + '/dist/'
+    ];
+    if (!zh) cdns = [cdns[2], cdns[0], cdns[1]];
+    function finish() { window.dispatchEvent(new Event('katex-ready')); }
+    function loadAt(idx) {
+      if (idx >= cdns.length) { window.__katexFailed = true; finish(); return; }
+      var base = cdns[idx];
+      var link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = base + 'katex.min.css';
+      link.crossOrigin = 'anonymous';
+      document.head.appendChild(link);
+      var script = document.createElement('script');
+      script.src = base + 'katex.min.js';
+      script.crossOrigin = 'anonymous';
+      var settled = false;
+      function fail() {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        script.onload = script.onerror = null;
+        if (script.parentNode) script.parentNode.removeChild(script);
+        if (link.parentNode) link.parentNode.removeChild(link);
+        loadAt(idx + 1);
+      }
+      var timer = setTimeout(fail, 5000);
+      script.onload = function () {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        window.__katexFailed = false;
+        finish();
+      };
+      script.onerror = fail;
+      document.head.appendChild(script);
+    }
+    loadAt(0);
+  })();
+  </script>
 </head>
 <body>
   <div id="app">

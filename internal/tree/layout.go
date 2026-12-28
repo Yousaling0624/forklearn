@@ -31,13 +31,46 @@ const (
 	SiblingGapY        float32 = 14 // gap between sibling subtree bands
 	SpineTailY         float32 = 28 // spine extends this far past the last branch point
 	SpineMinTailY      float32 = 24 // minimum spine tail when there are no branches
+
+	// Horizontal central spine layout metrics (left-to-right spine with chapters
+	// branching alternately upward and downward).
+	HSpineGapY          float32 = 72 // distance from the horizontal spine to a chapter's inner edge
+	HBranchIndentY      float32 = 56 // outward vertical step for each deeper section / fork level
+	HChapterBandGapX    float32 = 80 // horizontal gap between chapter subtree bands
+	HChapterAttachLeadX float32 = 26 // spine branch point sits this far left of its chapter band
+	HBranchGapX         float32 = 46 // parent right edge to first child left edge
+	HSiblingGapX        float32 = 38 // horizontal gap between sibling subtree bands
+	HSpineTailX         float32 = 32 // spine extends this far past the last branch point
+	HSpineMinTailX      float32 = 26 // minimum spine tail when there are no branches
 )
 
-// LayoutOptions controls visibility, active-path highlighting, and badge counts.
+// TreeOrientation selects the direction the central learning-tree spine runs.
+type TreeOrientation string
+
+const (
+	// OrientationHorizontal lays the spine left-to-right with chapters branching
+	// alternately upward and downward (best for wide desktop monitors).
+	OrientationHorizontal TreeOrientation = "horizontal"
+	// OrientationVertical lays the spine top-to-bottom with chapters branching
+	// alternately left and right (best for portrait phone screens).
+	OrientationVertical TreeOrientation = "vertical"
+)
+
+// NormalizeOrientation resolves empty or unknown orientations to the default
+// horizontal layout so wide screens are utilized by default.
+func NormalizeOrientation(o TreeOrientation) TreeOrientation {
+	if o == OrientationVertical {
+		return OrientationVertical
+	}
+	return OrientationHorizontal
+}
+
+// LayoutOptions controls visibility, orientation, active-path highlighting, and badge counts.
 type LayoutOptions struct {
 	ActiveNodeID   string
 	Collapsed      map[string]bool
 	ExerciseCounts map[string]int
+	Orientation    TreeOrientation
 }
 
 // Rect is a simple 2D bounding box in world coordinates.
@@ -122,37 +155,52 @@ func (b Bounds) Height() float32 {
 	return b.MaxY - b.MinY
 }
 
-// Trunk describes the continuous vertical central spine running down from the root.
+// Trunk describes the continuous central spine running outward from the root.
+// For horizontal layouts Start/End lie on Y = 0 and extend rightward; for
+// vertical layouts they lie on X = 0 and extend downward.
 type Trunk struct {
-	X         float32 // spine X coordinate (0, centered under the root)
-	TopY      float32 // starts at the root card's bottom edge
-	BottomY   float32 // extends just past the last chapter's branch point
-	ActiveToY float32 // accent highlight reaches down to the active chapter's branch point
+	StartX, StartY         float32 // spine origin at the root card's outer edge
+	EndX, EndY             float32 // spine far end, just past the last branch point
+	ActiveEndX, ActiveEndY float32 // accent highlight reaches the active chapter's branch point
+	Horizontal             bool
 }
 
 // Layout is the complete computed topology of a course learning tree.
 type Layout struct {
-	RootID     string
-	Nodes      []NodeBox
-	ByID       map[string]NodeBox
-	Edges      []Edge
-	ActivePath map[string]bool
-	Bounds     Bounds
-	Trunk      Trunk
+	RootID      string
+	Orientation TreeOrientation
+	Nodes       []NodeBox
+	ByID        map[string]NodeBox
+	Edges       []Edge
+	ActivePath  map[string]bool
+	Bounds      Bounds
+	Trunk       Trunk
 }
 
-// ComputeLayout computes the vertical-spine learning tree layout:
+// ComputeLayout computes the central-spine learning tree layout in the requested
+// orientation (defaulting to horizontal):
+//
+// Horizontal (default):
+//   - root sits at the left-center (X = 0, center Y = 0);
+//   - a continuous horizontal trunk spine runs right along Y = 0 from the root;
+//   - odd chapters (1, 3, 5, ...) branch upward (Wing = -1, Y < 0);
+//   - even chapters (2, 4, 6, ...) branch downward (Wing = +1, Y > 0);
+//   - chapters sit left-to-right along the spine and their sections / nested forks
+//     cascade rightward and outward in the chapter's wing with bottom-up subtree width
+//     allocation so cards never overlap, whether collapsed or fully expanded.
+//
+// Vertical:
 //   - root sits centered at the top (center X = 0, top Y = 0);
 //   - a continuous vertical trunk spine runs down along X = 0 from the root bottom;
-//   - odd chapters (1, 3, 5, ...) branch off the spine to the right (Wing = +1, X > 0);
-//   - even chapters (2, 4, 6, ...) branch off the spine to the left (Wing = -1, X < 0);
-//   - chapters stack downwards along the spine in order, and their sections / nested forks
-//     cascade downward and outward on the same wing side with bottom-up subtree height
-//     allocation so cards never overlap, whether collapsed or fully expanded.
+//   - odd chapters branch right (Wing = +1, X > 0), even chapters branch left (Wing = -1);
+//   - sections / forks cascade downward and outward on the same wing side with bottom-up
+//     subtree height allocation so cards never overlap.
 func ComputeLayout(nodes []model.Node, opts LayoutOptions) Layout {
+	orientation := NormalizeOrientation(opts.Orientation)
 	res := Layout{
-		ByID:       make(map[string]NodeBox, len(nodes)),
-		ActivePath: ActivePathSet(nodes, opts.ActiveNodeID),
+		Orientation: orientation,
+		ByID:        make(map[string]NodeBox, len(nodes)),
+		ActivePath:  ActivePathSet(nodes, opts.ActiveNodeID),
 	}
 	if len(nodes) == 0 {
 		return res
@@ -261,153 +309,257 @@ func ComputeLayout(nodes []model.Node, opts LayoutOptions) Layout {
 	}
 	computeStats(root.ID)
 
-	// Measure visible subtree height bottom-up so lower chapters shift down cleanly when expanded.
-	subHeight := make(map[string]float32, len(nodes))
-	visitedMeasure := make(map[string]bool, len(nodes))
-	var measureHeight func(n model.Node) float32
-	measureHeight = func(n model.Node) float32 {
-		if visitedMeasure[n.ID] {
-			return subHeight[n.ID]
+	makeBox := func(n model.Node, x, y, w, h float32, wing, chapterOrdinal, depth int) NodeBox {
+		return NodeBox{
+			Node:                n,
+			X:                   x,
+			Y:                   y,
+			W:                   w,
+			H:                   h,
+			Wing:                wing,
+			ChapterOrdinal:      chapterOrdinal,
+			Depth:               depth,
+			HasChildren:         len(childrenMap[n.ID]) > 0,
+			Collapsed:           opts.Collapsed[n.ID],
+			DirectChildren:      len(childrenMap[n.ID]),
+			ForkCount:           forkCounts[n.ID],
+			DirectExerciseCount: opts.ExerciseCounts[n.ID],
+			ExerciseCount:       exCounts[n.ID],
+			ChapterCount:        chapterCounts[n.ID],
+			MasteredCount:       masteredCounts[n.ID],
+			TotalLeafCount:      leafCounts[n.ID],
+			OnActivePath:        res.ActivePath[n.ID],
+			IsActive:            opts.ActiveNodeID == n.ID,
 		}
-		visitedMeasure[n.ID] = true
-		_, h := cardSize(n)
-		kids := childrenMap[n.ID]
-		if len(kids) == 0 || opts.Collapsed[n.ID] {
-			subHeight[n.ID] = h
-			return h
-		}
-		total := h + BranchGapY
-		for i, ch := range kids {
-			if i > 0 {
-				total += SiblingGapY
-			}
-			total += measureHeight(ch)
-		}
-		subHeight[n.ID] = total
-		return total
 	}
 
-	// Place root card centered at the top (center X = 0, top Y = 0).
 	rootW, rootH := cardSize(root)
-	rootBox := NodeBox{
-		Node:                root,
-		X:                   -rootW / 2,
-		Y:                   0,
-		W:                   rootW,
-		H:                   rootH,
-		Wing:                0,
-		Depth:               0,
-		HasChildren:         len(childrenMap[root.ID]) > 0,
-		Collapsed:           opts.Collapsed[root.ID],
-		DirectChildren:      len(childrenMap[root.ID]),
-		ForkCount:           forkCounts[root.ID],
-		DirectExerciseCount: opts.ExerciseCounts[root.ID],
-		ExerciseCount:       exCounts[root.ID],
-		ChapterCount:        chapterCounts[root.ID],
-		MasteredCount:       masteredCounts[root.ID],
-		TotalLeafCount:      leafCounts[root.ID],
-		OnActivePath:        res.ActivePath[root.ID],
-		IsActive:            opts.ActiveNodeID == root.ID,
-	}
-	res.Nodes = append(res.Nodes, rootBox)
-	res.ByID[root.ID] = rootBox
-
-	trunkTop := rootBox.Y + rootBox.H
-	trunkBottom := trunkTop + SpineMinTailY
-	trunkActiveTo := trunkTop
-	branchAttachY := make(map[string]float32)
+	branchAttach := make(map[string]float32)
 	activeBranchSet := false
 
-	if !opts.Collapsed[root.ID] {
-		rootKids := childrenMap[root.ID]
-		chapterOrd := 0
-		miscOrd := 0
-		bandTop := trunkTop + ChapterBandGapY
-		lastAttachY := trunkTop
-
-		// Place a branch subtree cascading downward and outward on its wing side.
-		var placeSubtree func(n model.Node, wing, chapterOrdinal, depth int, topY float32)
-		placeSubtree = func(n model.Node, wing, chapterOrdinal, depth int, topY float32) {
-			w, h := cardSize(n)
-			offset := SpineGapX + float32(depth-1)*BranchIndentX
-			var x float32
-			if wing > 0 {
-				x = offset
-			} else {
-				x = -offset - w
+	if orientation == OrientationHorizontal {
+		// Horizontal central spine: measure visible subtree width bottom-up so
+		// chapters to the right shift cleanly when earlier subtrees expand.
+		subWidth := make(map[string]float32, len(nodes))
+		visitedMeasure := make(map[string]bool, len(nodes))
+		var measureWidth func(n model.Node) float32
+		measureWidth = func(n model.Node) float32 {
+			if visitedMeasure[n.ID] {
+				return subWidth[n.ID]
 			}
-			box := NodeBox{
-				Node:                n,
-				X:                   x,
-				Y:                   topY,
-				W:                   w,
-				H:                   h,
-				Wing:                wing,
-				ChapterOrdinal:      chapterOrdinal,
-				Depth:               depth,
-				HasChildren:         len(childrenMap[n.ID]) > 0,
-				Collapsed:           opts.Collapsed[n.ID],
-				DirectChildren:      len(childrenMap[n.ID]),
-				ForkCount:           forkCounts[n.ID],
-				DirectExerciseCount: opts.ExerciseCounts[n.ID],
-				ExerciseCount:       exCounts[n.ID],
-				ChapterCount:        chapterCounts[n.ID],
-				MasteredCount:       masteredCounts[n.ID],
-				TotalLeafCount:      leafCounts[n.ID],
-				OnActivePath:        res.ActivePath[n.ID],
-				IsActive:            opts.ActiveNodeID == n.ID,
-			}
-			res.Nodes = append(res.Nodes, box)
-			res.ByID[n.ID] = box
-
+			visitedMeasure[n.ID] = true
+			w, _ := cardSize(n)
 			kids := childrenMap[n.ID]
 			if len(kids) == 0 || opts.Collapsed[n.ID] {
-				return
+				subWidth[n.ID] = w
+				return w
 			}
-			childTop := topY + h + BranchGapY
-			for _, ch := range kids {
-				placeSubtree(ch, wing, chapterOrdinal, depth+1, childTop)
-				childTop += measureHeight(ch) + SiblingGapY
+			total := w + HBranchGapX
+			for i, ch := range kids {
+				if i > 0 {
+					total += HSiblingGapX
+				}
+				total += measureWidth(ch)
 			}
+			subWidth[n.ID] = total
+			return total
 		}
 
-		for _, ch := range rootKids {
-			wing := 1
-			ordinal := 0
-			if ch.Kind == model.NodeKindChapter {
-				chapterOrd++
-				ordinal = chapterOrd
-				if chapterOrd%2 == 0 {
-					wing = -1
+		// Place root card at the left-center (X = 0, center Y = 0).
+		rootBox := makeBox(root, 0, -rootH/2, rootW, rootH, 0, 0, 0)
+		res.Nodes = append(res.Nodes, rootBox)
+		res.ByID[root.ID] = rootBox
+
+		trunkStartX := rootBox.X + rootBox.W
+		trunkEndX := trunkStartX + HSpineMinTailX
+		trunkActiveX := trunkStartX
+
+		if !opts.Collapsed[root.ID] {
+			rootKids := childrenMap[root.ID]
+			chapterOrd := 0
+			miscOrd := 0
+			bandLeft := trunkStartX + HChapterBandGapX
+			lastAttachX := trunkStartX
+
+			// Place a branch subtree cascading rightward and outward in its wing
+			// (upward for the upper wing, downward for the lower wing).
+			var placeSubtree func(n model.Node, wing, chapterOrdinal, depth int, leftX float32)
+			placeSubtree = func(n model.Node, wing, chapterOrdinal, depth int, leftX float32) {
+				w, h := cardSize(n)
+				offset := HSpineGapY + float32(depth-1)*HBranchIndentY
+				var y float32
+				if wing < 0 {
+					y = -offset - h
+				} else {
+					y = offset
 				}
-			} else {
-				miscOrd++
-				if miscOrd%2 == 0 {
-					wing = -1
+				box := makeBox(n, leftX, y, w, h, wing, chapterOrdinal, depth)
+				res.Nodes = append(res.Nodes, box)
+				res.ByID[n.ID] = box
+
+				kids := childrenMap[n.ID]
+				if len(kids) == 0 || opts.Collapsed[n.ID] {
+					return
+				}
+				childLeft := leftX + w + HBranchGapX
+				for _, ch := range kids {
+					placeSubtree(ch, wing, chapterOrdinal, depth+1, childLeft)
+					childLeft += measureWidth(ch) + HSiblingGapX
 				}
 			}
-			attachY := bandTop - ChapterAttachLeadY
-			if attachY < lastAttachY+16 {
-				attachY = lastAttachY + 16
+
+			for _, ch := range rootKids {
+				// Odd chapters branch upward (-1), even chapters downward (+1).
+				wing := -1
+				ordinal := 0
+				if ch.Kind == model.NodeKindChapter {
+					chapterOrd++
+					ordinal = chapterOrd
+					if chapterOrd%2 == 0 {
+						wing = 1
+					}
+				} else {
+					miscOrd++
+					if miscOrd%2 == 0 {
+						wing = 1
+					}
+				}
+				attachX := bandLeft - HChapterAttachLeadX
+				if attachX < lastAttachX+16 {
+					attachX = lastAttachX + 16
+				}
+				branchAttach[ch.ID] = attachX
+				lastAttachX = attachX
+				if !activeBranchSet && res.ActivePath[ch.ID] {
+					trunkActiveX = attachX
+					activeBranchSet = true
+				}
+				placeSubtree(ch, wing, ordinal, 1, bandLeft)
+				bandLeft += measureWidth(ch) + HChapterBandGapX
 			}
-			branchAttachY[ch.ID] = attachY
-			lastAttachY = attachY
-			if !activeBranchSet && res.ActivePath[ch.ID] {
-				trunkActiveTo = attachY
-				activeBranchSet = true
+			if len(rootKids) > 0 {
+				trunkEndX = lastAttachX + HSpineTailX
 			}
-			placeSubtree(ch, wing, ordinal, 1, bandTop)
-			bandTop += measureHeight(ch) + ChapterBandGapY
 		}
-		if len(rootKids) > 0 {
-			trunkBottom = lastAttachY + SpineTailY
+		res.Trunk = Trunk{
+			StartX:     trunkStartX,
+			StartY:     0,
+			EndX:       trunkEndX,
+			EndY:       0,
+			ActiveEndX: trunkActiveX,
+			ActiveEndY: 0,
+			Horizontal: true,
 		}
-	}
-	res.Trunk = Trunk{
-		X:         0,
-		TopY:      trunkTop,
-		BottomY:   trunkBottom,
-		ActiveToY: trunkActiveTo,
+	} else {
+		// Vertical central spine: measure visible subtree height bottom-up so
+		// lower chapters shift down cleanly when expanded.
+		subHeight := make(map[string]float32, len(nodes))
+		visitedMeasure := make(map[string]bool, len(nodes))
+		var measureHeight func(n model.Node) float32
+		measureHeight = func(n model.Node) float32 {
+			if visitedMeasure[n.ID] {
+				return subHeight[n.ID]
+			}
+			visitedMeasure[n.ID] = true
+			_, h := cardSize(n)
+			kids := childrenMap[n.ID]
+			if len(kids) == 0 || opts.Collapsed[n.ID] {
+				subHeight[n.ID] = h
+				return h
+			}
+			total := h + BranchGapY
+			for i, ch := range kids {
+				if i > 0 {
+					total += SiblingGapY
+				}
+				total += measureHeight(ch)
+			}
+			subHeight[n.ID] = total
+			return total
+		}
+
+		// Place root card centered at the top (center X = 0, top Y = 0).
+		rootBox := makeBox(root, -rootW/2, 0, rootW, rootH, 0, 0, 0)
+		res.Nodes = append(res.Nodes, rootBox)
+		res.ByID[root.ID] = rootBox
+
+		trunkTop := rootBox.Y + rootBox.H
+		trunkBottom := trunkTop + SpineMinTailY
+		trunkActiveTo := trunkTop
+
+		if !opts.Collapsed[root.ID] {
+			rootKids := childrenMap[root.ID]
+			chapterOrd := 0
+			miscOrd := 0
+			bandTop := trunkTop + ChapterBandGapY
+			lastAttachY := trunkTop
+
+			// Place a branch subtree cascading downward and outward on its wing side.
+			var placeSubtree func(n model.Node, wing, chapterOrdinal, depth int, topY float32)
+			placeSubtree = func(n model.Node, wing, chapterOrdinal, depth int, topY float32) {
+				w, h := cardSize(n)
+				offset := SpineGapX + float32(depth-1)*BranchIndentX
+				var x float32
+				if wing > 0 {
+					x = offset
+				} else {
+					x = -offset - w
+				}
+				box := makeBox(n, x, topY, w, h, wing, chapterOrdinal, depth)
+				res.Nodes = append(res.Nodes, box)
+				res.ByID[n.ID] = box
+
+				kids := childrenMap[n.ID]
+				if len(kids) == 0 || opts.Collapsed[n.ID] {
+					return
+				}
+				childTop := topY + h + BranchGapY
+				for _, ch := range kids {
+					placeSubtree(ch, wing, chapterOrdinal, depth+1, childTop)
+					childTop += measureHeight(ch) + SiblingGapY
+				}
+			}
+
+			for _, ch := range rootKids {
+				wing := 1
+				ordinal := 0
+				if ch.Kind == model.NodeKindChapter {
+					chapterOrd++
+					ordinal = chapterOrd
+					if chapterOrd%2 == 0 {
+						wing = -1
+					}
+				} else {
+					miscOrd++
+					if miscOrd%2 == 0 {
+						wing = -1
+					}
+				}
+				attachY := bandTop - ChapterAttachLeadY
+				if attachY < lastAttachY+16 {
+					attachY = lastAttachY + 16
+				}
+				branchAttach[ch.ID] = attachY
+				lastAttachY = attachY
+				if !activeBranchSet && res.ActivePath[ch.ID] {
+					trunkActiveTo = attachY
+					activeBranchSet = true
+				}
+				placeSubtree(ch, wing, ordinal, 1, bandTop)
+				bandTop += measureHeight(ch) + ChapterBandGapY
+			}
+			if len(rootKids) > 0 {
+				trunkBottom = lastAttachY + SpineTailY
+			}
+		}
+		res.Trunk = Trunk{
+			StartX:     0,
+			StartY:     trunkTop,
+			EndX:       0,
+			EndY:       trunkBottom,
+			ActiveEndX: 0,
+			ActiveEndY: trunkActiveTo,
+		}
 	}
 
 	// Build edges between all visible parent-child pairs.
@@ -423,7 +575,7 @@ func ComputeLayout(nodes []model.Node, opts LayoutOptions) Layout {
 		if !ok {
 			continue
 		}
-		edge := buildEdge(parentBox, box, branchAttachY[box.Node.ID])
+		edge := buildEdge(parentBox, box, branchAttach[box.Node.ID], orientation)
 		res.Edges = append(res.Edges, edge)
 	}
 
@@ -450,22 +602,56 @@ func ComputeLayout(nodes []model.Node, opts LayoutOptions) Layout {
 	return res
 }
 
-func buildEdge(parent, child NodeBox, spineAttachY float32) Edge {
+func buildEdge(parent, child NodeBox, spineAttach float32, orientation TreeOrientation) Edge {
 	onPath := parent.OnActivePath && child.OnActivePath
 	isFork := child.Node.Kind == model.NodeKindFork
 
-	// Root -> chapter branch: leaves the central vertical spine at (0, attachY)
-	// and curves outward/downward into the chapter card's inner edge.
-	if parent.Wing == 0 {
-		fx := float32(0)
-		fy := spineAttachY
-		var tx float32
-		if child.Wing > 0 {
-			tx = child.X
-		} else {
-			tx = child.X + child.W
+	if orientation == OrientationVertical {
+		// Root -> chapter branch: leaves the central vertical spine at (0, attachY)
+		// and curves outward/downward into the chapter card's inner edge.
+		if parent.Wing == 0 {
+			fx := float32(0)
+			fy := spineAttach
+			var tx float32
+			if child.Wing > 0 {
+				tx = child.X
+			} else {
+				tx = child.X + child.W
+			}
+			ty := child.Y + child.H*0.42
+			dx := tx - fx
+			dy := ty - fy
+			return Edge{
+				FromID:       parent.Node.ID,
+				ToID:         child.Node.ID,
+				FromX:        fx,
+				FromY:        fy,
+				ToX:          tx,
+				ToY:          ty,
+				Ctrl1X:       fx,
+				Ctrl1Y:       fy + dy*0.55,
+				Ctrl2X:       fx + dx*0.65,
+				Ctrl2Y:       ty,
+				OnActivePath: onPath,
+				IsFork:       isFork,
+			}
 		}
-		ty := child.Y + child.H*0.42
+
+		// Parent -> section/fork branch: cascades downward and outward on the same wing side.
+		dir := float32(1)
+		if child.Wing < 0 {
+			dir = -1
+		}
+		var fx, tx float32
+		if dir > 0 {
+			fx = parent.X + 26
+			tx = child.X + 26
+		} else {
+			fx = parent.X + parent.W - 26
+			tx = child.X + child.W - 26
+		}
+		fy := parent.Y + parent.H
+		ty := child.Y
 		dx := tx - fx
 		dy := ty - fy
 		return Edge{
@@ -475,30 +661,54 @@ func buildEdge(parent, child NodeBox, spineAttachY float32) Edge {
 			FromY:        fy,
 			ToX:          tx,
 			ToY:          ty,
-			Ctrl1X:       fx,
-			Ctrl1Y:       fy + dy*0.55,
-			Ctrl2X:       fx + dx*0.65,
-			Ctrl2Y:       ty,
+			Ctrl1X:       fx + dx*0.15,
+			Ctrl1Y:       fy + dy*0.45,
+			Ctrl2X:       tx - dx*0.05,
+			Ctrl2Y:       ty - dy*0.45,
 			OnActivePath: onPath,
 			IsFork:       isFork,
 		}
 	}
 
-	// Parent -> section/fork branch: cascades downward and outward on the same wing side.
-	dir := float32(1)
+	// Horizontal orientation.
+	// Root -> chapter branch: leaves the horizontal spine at (attachX, 0) and
+	// curves rightward/outward into the chapter card's inner edge (bottom for the
+	// upper wing, top for the lower wing).
+	if parent.Wing == 0 {
+		fx := spineAttach
+		fy := float32(0)
+		tx := child.X + child.W*0.42
+		ty := child.Y
+		if child.Wing < 0 {
+			ty = child.Y + child.H
+		}
+		dx := tx - fx
+		dy := ty - fy
+		return Edge{
+			FromID:       parent.Node.ID,
+			ToID:         child.Node.ID,
+			FromX:        fx,
+			FromY:        fy,
+			ToX:          tx,
+			ToY:          ty,
+			Ctrl1X:       fx + dx*0.55,
+			Ctrl1Y:       fy,
+			Ctrl2X:       tx,
+			Ctrl2Y:       fy + dy*0.65,
+			OnActivePath: onPath,
+			IsFork:       isFork,
+		}
+	}
+
+	// Parent -> section/fork branch: cascades rightward and outward in the same wing.
+	fy := parent.Y + 26
+	ty := child.Y + 26
 	if child.Wing < 0 {
-		dir = -1
+		fy = parent.Y + parent.H - 26
+		ty = child.Y + child.H - 26
 	}
-	var fx, tx float32
-	if dir > 0 {
-		fx = parent.X + 26
-		tx = child.X + 26
-	} else {
-		fx = parent.X + parent.W - 26
-		tx = child.X + child.W - 26
-	}
-	fy := parent.Y + parent.H
-	ty := child.Y
+	fx := parent.X + parent.W
+	tx := child.X
 	dx := tx - fx
 	dy := ty - fy
 	return Edge{
@@ -508,10 +718,10 @@ func buildEdge(parent, child NodeBox, spineAttachY float32) Edge {
 		FromY:        fy,
 		ToX:          tx,
 		ToY:          ty,
-		Ctrl1X:       fx + dx*0.15,
-		Ctrl1Y:       fy + dy*0.45,
-		Ctrl2X:       tx - dx*0.05,
-		Ctrl2Y:       ty - dy*0.45,
+		Ctrl1X:       fx + dx*0.45,
+		Ctrl1Y:       fy + dy*0.15,
+		Ctrl2X:       tx - dx*0.45,
+		Ctrl2Y:       ty - dy*0.05,
 		OnActivePath: onPath,
 		IsFork:       isFork,
 	}

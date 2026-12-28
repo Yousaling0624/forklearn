@@ -35,20 +35,21 @@ const (
 )
 
 type mathNode struct {
-	kind     nodeKind
-	text     string
-	italic   bool
-	bold     bool
-	isBigOp  bool
-	num      *mathNode // fraction numerator, sqrt radicand, accent body, script base
-	den      *mathNode // fraction denominator, sqrt index
-	sub      *mathNode
-	sup      *mathNode
-	left     string
-	right    string
-	children []*mathNode
-	rows     [][]*mathNode // matrix / aligned rows
-	spaceEM  float32
+	kind      nodeKind
+	text      string
+	italic    bool
+	bold      bool
+	isBigOp   bool
+	num       *mathNode // fraction numerator, sqrt radicand, accent body, script base
+	den       *mathNode // fraction denominator, sqrt index
+	sub       *mathNode
+	sup       *mathNode
+	left      string
+	right     string
+	children  []*mathNode
+	rows      [][]*mathNode // matrix / aligned rows
+	alignSpec string        // array column specification (e.g. "lcr")
+	spaceEM   float32
 }
 
 var greekSymbols = map[string]string{
@@ -77,14 +78,48 @@ var operatorSymbols = map[string]string{
 	"mapsto": "↦", "implies": "⟹", "iff": "⟺",
 	"in": "∈", "notin": "∉", "ni": "∋",
 	"subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇",
-	"cup": "∪", "cap": "∩", "setminus": "∖", "emptyset": "∅", "varnothing": "∅",
+	"cup": "∪", "cap": "∩", "emptyset": "∅", "varnothing": "∅",
 	"forall": "∀", "exists": "∃", "nexists": "∄", "neg": "¬", "lnot": "¬",
 	"land": "∧", "wedge": "∧", "lor": "∨", "vee": "∨",
 	"infty": "∞", "partial": "∂", "nabla": "∇", "ell": "ℓ", "hbar": "ℏ",
 	"top": "⊤", "bot": "⊥", "perp": "⊥", "parallel": "∥", "angle": "∠",
 	"prime": "′", "degree": "°", "dagger": "†", "ddagger": "‡",
-	"langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
 	"mid": "∣", "vert": "|", "Vert": "‖", "|": "‖",
+	"uparrow": "↑", "downarrow": "↓", "updownarrow": "↕",
+	"Uparrow": "⇑", "Downarrow": "⇓", "Updownarrow": "⇕",
+	"gets": "←", "longleftarrow": "⟵", "longrightarrow": "⟶",
+	"longleftrightarrow": "⟷", "Longleftarrow": "⟸", "Longrightarrow": "⟹",
+	"Longleftrightarrow": "⟺", "longmapsto": "⟼",
+	"hookrightarrow": "↪", "hookleftarrow": "↩",
+	"nearrow": "↗", "searrow": "↘", "swarrow": "↙", "nwarrow": "↖",
+	"rightharpoonup": "⇀", "rightharpoondown": "⇁",
+	"leftharpoonup": "↼", "leftharpoondown": "↽",
+	"rightleftharpoons": "⇌", "leftrightharpoons": "⇋",
+	"because": "∵", "therefore": "∴",
+	"vdash": "⊢", "dashv": "⊣", "models": "⊨", "vDash": "⊨", "Vdash": "⊩",
+	"nvdash": "⊬", "nvDash": "⊭", "nmodels": "⊭",
+	"subsetneq": "⊊", "supsetneq": "⊋", "nsubseteq": "⊈", "nsupseteq": "⊉",
+	"sqsubset": "⊏", "sqsupset": "⊐", "sqsubseteq": "⊑", "sqsupseteq": "⊒",
+	"uplus": "⊎", "sqcup": "⊔", "sqcap": "⊓", "amalg": "⨿",
+	"triangleleft": "◁", "triangleright": "▷", "triangle": "△",
+	"bigtriangleup": "△", "bigtriangledown": "▽", "diamond": "⋄", "lozenge": "◊",
+	"triangleq": "≜", "coloneqq": "≔", "eqqcolon": "≕",
+	"prec": "≺", "succ": "≻", "preceq": "≼", "succeq": "≽",
+	"nprec": "⊀", "nsucc": "⊁",
+	"nleq": "≰", "ngeq": "≱", "nless": "≮", "ngtr": "≯",
+	"leqslant": "⩽", "geqslant": "⩾", "lesssim": "≲", "gtrsim": "≳",
+	"doteq": "≐", "asymp": "≍", "bowtie": "⋈", "Join": "⋈",
+	"smile": "⌣", "frown": "⌢",
+	"oslash": "⊘", "boxplus": "⊞", "boxminus": "⊟",
+	"ltimes": "⋉", "rtimes": "⋊", "wr": "≀",
+	"aleph": "ℵ", "beth": "ℶ", "gimel": "ℷ", "daleth": "ℸ",
+	"imath": "ı", "jmath": "ȷ", "wp": "℘", "Re": "ℜ", "Im": "ℑ", "mho": "℧",
+	"surd": "√", "checkmark": "✓", "clubsuit": "♣", "diamondsuit": "♢",
+	"heartsuit": "♡", "spadesuit": "♠", "flat": "♭", "natural": "♮", "sharp": "♯",
+	"lbrace": "{", "rbrace": "}", "lbrack": "[", "rbrack": "]",
+	"lvert": "|", "rvert": "|", "lVert": "‖", "rVert": "‖",
+	"langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
+	"backslash": "\\", "setminus": "∖",
 	"{": "{", "}": "}", "%": "%", "&": "&", "#": "#", "_": "_", "$": "$",
 }
 
@@ -117,15 +152,21 @@ var namedFunctions = map[string]string{
 }
 
 var spaceCommands = map[string]float32{
-	",":         0.17,
-	":":         0.22,
-	";":         0.28,
-	" ":         0.28,
-	"!":         -0.12,
-	"quad":      1.0,
-	"qquad":     2.0,
-	"enspace":   0.5,
-	"thinspace": 0.17,
+	",":             0.17,
+	":":             0.22,
+	";":             0.28,
+	" ":             0.28,
+	"!":             -0.12,
+	"quad":          1.0,
+	"qquad":         2.0,
+	"enspace":       0.5,
+	"thinspace":     0.17,
+	"medspace":      0.22,
+	"thickspace":    0.28,
+	"negthinspace":  -0.17,
+	"negmedspace":   -0.22,
+	"negthickspace": -0.28,
+	"space":         0.28,
 }
 
 var accentCommands = map[string]string{
@@ -419,10 +460,20 @@ func (p *parserState) parseCommand() (*mathNode, error) {
 	case "right":
 		return nil, fmt.Errorf("%w: unmatched \\right", ErrUnsupported)
 
-	case "text", "textrm", "mathrm", "operatorname", "mathsf", "mathtt":
+	case "middle":
+		delim, err := p.parseDelimToken()
+		if err != nil {
+			return nil, err
+		}
+		return &mathNode{kind: nodeSymbol, text: delim}, nil
+
+	case "text", "textrm", "mathrm", "operatorname", "mathsf", "mathtt", "textnormal", "textsf", "texttt", "mbox", "hbox":
 		txt, err := p.parseRawBracedText()
 		if err != nil {
 			return nil, err
+		}
+		if cmd == "operatorname" || cmd == "mathrm" || cmd == "text" {
+			txt = strings.TrimSpace(txt)
 		}
 		return &mathNode{kind: nodeText, text: txt}, nil
 
@@ -434,13 +485,68 @@ func (p *parserState) parseCommand() (*mathNode, error) {
 		markBold(arg)
 		return arg, nil
 
-	case "mathbb", "mathcal", "mathfrak":
+	case "mathit", "textit", "emph":
+		arg, err := p.parseRequiredArg()
+		if err != nil {
+			return nil, err
+		}
+		markItalic(arg)
+		return arg, nil
+
+	case "mathbb", "mathcal", "mathfrak", "mathscr":
 		arg, err := p.parseRequiredArg()
 		if err != nil {
 			return nil, err
 		}
 		mapBlackboard(arg, cmd == "mathbb")
 		return arg, nil
+
+	case "mathop", "mathrel", "mathbin", "mathord", "mathopen", "mathclose", "mathpunct", "mathinner", "smash":
+		arg, err := p.parseRequiredArg()
+		if err != nil {
+			return nil, err
+		}
+		return arg, nil
+
+	case "hspace", "kern", "mkern", "mskip", "mspace":
+		if cmd == "hspace" && !p.eof() && p.peek() == '*' {
+			p.pos++
+		}
+		raw, err := p.parseDimensionText()
+		if err != nil {
+			return nil, err
+		}
+		return &mathNode{kind: nodeSpace, spaceEM: dimensionToEM(raw)}, nil
+
+	case "phantom", "hphantom", "vphantom":
+		if _, err := p.parseRequiredArg(); err != nil {
+			return nil, err
+		}
+		return &mathNode{kind: nodeSpace, spaceEM: 0, text: "phantom"}, nil
+
+	case "label", "tag":
+		if _, err := p.parseRawBracedText(); err != nil {
+			return nil, err
+		}
+		return &mathNode{kind: nodeSpace, spaceEM: 0}, nil
+
+	case "nonumber", "notag", "allowbreak", "relax", "hline", "hrulefill":
+		return &mathNode{kind: nodeSpace, spaceEM: 0}, nil
+
+	case "not":
+		p.skipSpaces()
+		if p.eof() {
+			return nil, ErrUnclosed
+		}
+		if p.peek() == '=' {
+			p.pos++
+			return &mathNode{kind: nodeOperator, text: "≠"}, nil
+		}
+		next, err := p.parseAtom()
+		if err != nil {
+			return nil, err
+		}
+		return next, nil
 
 	case "overset", "stackrel":
 		top, err := p.parseRequiredArg()
@@ -475,7 +581,9 @@ func (p *parserState) parseCommand() (*mathNode, error) {
 		}
 		return &mathNode{kind: nodeBrace, text: kind, num: body}, nil
 
-	case "displaystyle", "textstyle", "scriptstyle", "limits", "nolimits", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr":
+	case "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "limits", "nolimits",
+		"big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr",
+		"bigm", "Bigm", "biggm", "Biggm", "biggl", "biggr", "Biggl", "Biggr":
 		return &mathNode{kind: nodeSpace, spaceEM: 0}, nil
 
 	case "begin":
@@ -573,10 +681,111 @@ func (p *parserState) parseRawBracedText() (string, error) {
 	return "", ErrUnclosed
 }
 
+// parseDimensionText reads a braced or bare TeX dimension such as {1.5em} or \kern 2mu.
+func (p *parserState) parseDimensionText() (string, error) {
+	p.skipSpaces()
+	if p.eof() {
+		return "", ErrUnclosed
+	}
+	if p.peek() == '{' {
+		return p.parseRawBracedText()
+	}
+	start := p.pos
+	for !p.eof() {
+		ch := p.peek()
+		if ch == '\\' || ch == '}' || ch == '&' || unicode.IsSpace(ch) || ch == '_' || ch == '^' {
+			break
+		}
+		p.pos++
+	}
+	if p.pos == start {
+		return "", nil
+	}
+	return string(p.src[start:p.pos]), nil
+}
+
+// dimensionToEM converts a simple TeX dimension like "1.5em" or "4pt" to em units.
+func dimensionToEM(raw string) float32 {
+	s := strings.TrimSpace(strings.Trim(raw, "{}"))
+	if s == "" {
+		return 0.5
+	}
+	i := 0
+	for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	var val float32
+	if i > 0 {
+		_, _ = fmt.Sscanf(s[:i], "%f", &val)
+	}
+	unit := strings.ToLower(strings.TrimSpace(s[i:]))
+	switch {
+	case strings.HasPrefix(unit, "em"):
+		return val
+	case strings.HasPrefix(unit, "ex"):
+		return val * 0.45
+	case strings.HasPrefix(unit, "pt"):
+		return val / 10.0
+	case strings.HasPrefix(unit, "pc"):
+		return val * 1.2
+	case strings.HasPrefix(unit, "mm"):
+		return val * 2.845 / 10.0
+	case strings.HasPrefix(unit, "cm"):
+		return val * 28.45 / 10.0
+	case strings.HasPrefix(unit, "in"):
+		return val * 72.27 / 10.0
+	case strings.HasPrefix(unit, "mu"):
+		return val / 18.0
+	default:
+		if val > 0 {
+			return val
+		}
+		return 0.5
+	}
+}
+
+// skipOptionalRowSpacing consumes an optional \\[<dimension>] row-spacing argument
+// when present, leaving a bracketed next-row cell untouched.
+func (p *parserState) skipOptionalRowSpacing() {
+	saved := p.pos
+	p.skipSpaces()
+	if p.eof() || p.peek() != '[' {
+		p.pos = saved
+		return
+	}
+	p.pos++
+	start := p.pos
+	for !p.eof() && p.peek() != ']' && p.peek() != '\n' {
+		p.pos++
+	}
+	if p.eof() || p.peek() != ']' {
+		p.pos = saved
+		return
+	}
+	body := strings.TrimSpace(string(p.src[start:p.pos]))
+	valid := body != ""
+	for _, r := range body {
+		if !(unicode.IsDigit(r) || unicode.IsLetter(r) || r == '.' || r == '+' || r == '-' || r == ' ' || r == '\\') {
+			valid = false
+			break
+		}
+	}
+	if !valid {
+		p.pos = saved
+		return
+	}
+	p.pos++ // consume ']'
+}
+
 func (p *parserState) parseEnvironment(env string) (*mathNode, error) {
 	var leftD, rightD string
+	isAligned := false
 	switch env {
-	case "matrix", "aligned", "align", "align*", "gathered":
+	case "matrix", "smallmatrix":
+	case "aligned", "align", "align*", "alignedat", "alignedat*", "split", "eqnarray", "eqnarray*":
+		isAligned = true
+	case "gathered", "gather", "gather*":
+	case "array":
 	case "pmatrix":
 		leftD, rightD = "(", ")"
 	case "bmatrix":
@@ -587,10 +796,33 @@ func (p *parserState) parseEnvironment(env string) (*mathNode, error) {
 		leftD, rightD = "|", "|"
 	case "Vmatrix":
 		leftD, rightD = "‖", "‖"
-	case "cases":
+	case "cases", "dcases":
 		leftD, rightD = "{", ""
+	case "rcases":
+		leftD, rightD = "", "}"
 	default:
 		return nil, fmt.Errorf("%w: environment %s", ErrUnsupported, env)
+	}
+
+	alignSpec := ""
+	if env == "array" {
+		spec, err := p.parseRawBracedText()
+		if err != nil {
+			return nil, err
+		}
+		// Keep only the alignment letters; ignore vertical bars and @{...} noise.
+		var b strings.Builder
+		for _, r := range spec {
+			switch r {
+			case 'l', 'c', 'r':
+				b.WriteRune(r)
+			}
+		}
+		alignSpec = b.String()
+	} else if strings.HasPrefix(env, "alignedat") {
+		if _, err := p.parseRawBracedText(); err != nil {
+			return nil, err
+		}
 	}
 
 	var rows [][]*mathNode
@@ -610,9 +842,19 @@ func (p *parserState) parseEnvironment(env string) (*mathNode, error) {
 		}
 		if p.peek() == '\\' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '\\' {
 			p.pos += 2
+			p.skipOptionalRowSpacing()
 			rows = append(rows, curRow)
 			curRow = nil
 			continue
+		}
+		if p.peek() == '\\' {
+			// \cr also ends a row in amsmath environments.
+			if cmd, endPos := p.peekCommand(); cmd == "cr" {
+				p.pos = endPos
+				rows = append(rows, curRow)
+				curRow = nil
+				continue
+			}
 		}
 		// Stopped at \end (already consumed by parseSeq)
 		endEnv, err := p.parseRawBracedText()
@@ -633,7 +875,10 @@ func (p *parserState) parseEnvironment(env string) (*mathNode, error) {
 		break
 	}
 
-	mat := &mathNode{kind: nodeMatrix, rows: rows}
+	mat := &mathNode{kind: nodeMatrix, rows: rows, text: env, alignSpec: alignSpec}
+	if isAligned && leftD == "" && rightD == "" {
+		mat.text = env
+	}
 	if leftD != "" || rightD != "" {
 		return &mathNode{kind: nodeDelim, left: leftD, right: rightD, num: mat}, nil
 	}
@@ -652,6 +897,28 @@ func markBold(n *mathNode) {
 	markBold(n.sup)
 	for _, c := range n.children {
 		markBold(c)
+	}
+}
+
+func markItalic(n *mathNode) {
+	if n == nil {
+		return
+	}
+	if n.kind == nodeSymbol || n.kind == nodeText {
+		n.italic = true
+		n.bold = false
+	}
+	markItalic(n.num)
+	markItalic(n.den)
+	markItalic(n.sub)
+	markItalic(n.sup)
+	for _, c := range n.children {
+		markItalic(c)
+	}
+	for _, row := range n.rows {
+		for _, c := range row {
+			markItalic(c)
+		}
 	}
 }
 

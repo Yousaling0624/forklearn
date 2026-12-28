@@ -84,6 +84,7 @@ var (
 type treeWatchKey struct {
 	nodeCount      int
 	activeID       string
+	orientation    tree.TreeOrientation
 	hoverID        string
 	collapsedCount int
 	panX           float32
@@ -191,14 +192,22 @@ func computeFitTransform(layout tree.Layout, w, h float32) (panX, panY, zoom flo
 	if zoom > 1.0 {
 		zoom = 1.0
 	}
-	// Prefer a comfortable readable zoom (~0.85-1.0) for tall vertical trees instead
-	// of shrinking cards to microscopic size; anchor the tree near the top-center.
-	const minReadableZoom float32 = 0.85
-	if zoom < minReadableZoom {
-		if zy < minReadableZoom && zx >= minReadableZoom {
-			zoom = minReadableZoom
-		} else {
-			zoom = clampZoom(zoom)
+	if layout.Orientation == tree.OrientationHorizontal {
+		// Horizontal trees are designed to use wide desktop viewports: fit the full
+		// left-to-right span across the canvas while keeping a readable scale.
+		if zoom < treeMinZoom {
+			zoom = treeMinZoom
+		}
+	} else {
+		// Prefer a comfortable readable zoom (~0.85-1.0) for tall vertical trees instead
+		// of shrinking cards to microscopic size; anchor the tree near the top-center.
+		const minReadableZoom float32 = 0.85
+		if zoom < minReadableZoom {
+			if zy < minReadableZoom && zx >= minReadableZoom {
+				zoom = minReadableZoom
+			} else {
+				zoom = clampZoom(zoom)
+			}
 		}
 	}
 
@@ -236,6 +245,7 @@ func (a *App) ComputeTreeLayout() tree.Layout {
 		ActiveNodeID:   a.ActiveNodeID.Peek(),
 		Collapsed:      a.TreeCollapsed.Peek(),
 		ExerciseCounts: a.ExerciseCounts.Peek(),
+		Orientation:    a.TreeOrientation.Peek(),
 	})
 }
 
@@ -251,6 +261,22 @@ func (a *App) ToggleTreeNodeCollapse(nodeID string) {
 		next[nodeID] = true
 	}
 	a.TreeCollapsed.Set(next)
+}
+
+// ToggleTreeOrientation switches the learning tree between horizontal and vertical
+// layouts and re-fits the camera so the new orientation is immediately readable.
+func (a *App) ToggleTreeOrientation() {
+	next := tree.OrientationVertical
+	if a.TreeOrientation.Peek() == tree.OrientationVertical {
+		next = tree.OrientationHorizontal
+	}
+	a.TreeOrientation.Set(next)
+	a.fitTreeCamera()
+	if next == tree.OrientationVertical {
+		a.StatusMessage.Set(i18n.T("已切换为竖向布局"))
+	} else {
+		a.StatusMessage.Set(i18n.T("已切换为横向布局"))
+	}
 }
 
 // ExpandAllTreeNodes expands every chapter, section, and fork branch on the canvas.
@@ -438,6 +464,14 @@ func (a *App) renderUnifiedTreeToolbar() {
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(macSeparator), s.NoShrink(true))
 
 		// View / tree layout controls.
+		ui.Button(func() string {
+			if a.TreeOrientation.Get() == tree.OrientationVertical {
+				return i18n.T("切换横向")
+			}
+			return i18n.T("切换竖向")
+		}).Style(btnTextStyle).OnClick(func() {
+			a.ToggleTreeOrientation()
+		})
 		ui.Button(i18n.T("一键展开")).Style(btnTextStyle).OnClick(func() {
 			a.ExpandAllTreeNodes()
 		})
@@ -701,38 +735,36 @@ func (a *App) mountPainterCanvas() {
 	})
 }
 
-// strokeTreeTrunk draws the crisp vertical central spine running down from the root,
-// an accent highlight segment down to the active chapter's branch point, and a clean end cap.
+// strokeTreeTrunk draws the crisp central spine (vertical top-to-bottom or horizontal
+// left-to-right) running outward from the root, an accent highlight segment to the
+// active chapter's branch point, and a clean rounded end cap.
 func strokeTreeTrunk(p *ui.Painter, t tree.Trunk, toScreenX, toScreenY func(float32) float32, zoom float32) {
-	if t.BottomY <= t.TopY {
-		return
-	}
-	x := toScreenX(t.X)
-	top := toScreenY(t.TopY)
-	bottom := toScreenY(t.BottomY)
-	if bottom <= top {
+	x1 := toScreenX(t.StartX)
+	y1 := toScreenY(t.StartY)
+	x2 := toScreenX(t.EndX)
+	y2 := toScreenY(t.EndY)
+	if x1 == x2 && y1 == y2 {
 		return
 	}
 	var base ui.Path
-	base.MoveTo(x, top)
-	base.LineTo(x, bottom)
+	base.MoveTo(x1, y1)
+	base.LineTo(x2, y2)
 	base.Cap(ui.RoundCap)
 	p.StrokePath(&base, 2.0, treeEdgeColor)
 
-	if t.ActiveToY > t.TopY {
-		activeBottom := toScreenY(t.ActiveToY)
-		if activeBottom > top {
-			var hi ui.Path
-			hi.MoveTo(x, top)
-			hi.LineTo(x, activeBottom)
-			hi.Cap(ui.RoundCap)
-			p.StrokePath(&hi, 2.4, macAccent)
-		}
+	ax := toScreenX(t.ActiveEndX)
+	ay := toScreenY(t.ActiveEndY)
+	if ax != x1 || ay != y1 {
+		var hi ui.Path
+		hi.MoveTo(x1, y1)
+		hi.LineTo(ax, ay)
+		hi.Cap(ui.RoundCap)
+		p.StrokePath(&hi, 2.4, macAccent)
 	}
 
-	// Subtle clean end cap at the bottom of the spine.
+	// Subtle clean end cap at the far end of the spine.
 	capD := clampFontSize(5*zoom, 3.6, 6.4)
-	p.Fill(ui.Rect{X: x - capD/2, Y: bottom - capD/2, W: capD, H: capD}, treeEdgeColor, capD/2)
+	p.Fill(ui.Rect{X: x2 - capD/2, Y: y2 - capD/2, W: capD, H: capD}, treeEdgeColor, capD/2)
 }
 
 // strokeTreeBranchEdge draws a smooth, organic cubic Bezier branch with round caps

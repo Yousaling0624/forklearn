@@ -309,6 +309,20 @@ func buildMappedPlainText(md string) ([]rune, []mdMappedRune) {
 			}
 			emit('$', i, i+1, !inFence)
 			i++
+		case c == '\\' && i+1 < n && (md[i+1] == '[' || md[i+1] == '('):
+			// TeX display/inline math opened by \[ ... \] or \( ... \): keep
+			// the whole span non-annotatable so quick-ask links never split TeX.
+			closeCh := byte(']')
+			if md[i+1] == '(' {
+				closeCh = ')'
+			}
+			if closeAt := findLatexMathClose(md, i+2, closeCh); closeAt >= 0 {
+				emitRange(i, closeAt+2, false)
+				i = closeAt + 2
+				continue
+			}
+			emit('\\', i, i+1, !inFence)
+			i++
 		case c == '*' && i+1 < n && md[i+1] == '*':
 			i += 2
 		case c == '_' && i+1 < n && md[i+1] == '_':
@@ -463,6 +477,17 @@ func findBacktickClose(md string, from, q int) int {
 			return i
 		}
 		i += k
+	}
+	return -1
+}
+
+// findLatexMathClose finds the position of the backslash-escaped closing
+// delimiter (\] or \)) matching a \[ or \( opener.
+func findLatexMathClose(md string, from int, closeCh byte) int {
+	for j := from; j+1 < len(md); j++ {
+		if md[j] == '\\' && md[j+1] == closeCh {
+			return j
+		}
 	}
 	return -1
 }
