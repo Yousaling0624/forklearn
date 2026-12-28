@@ -134,6 +134,7 @@ func (p *Planner) PlanCourseOutline(ctx context.Context, courseID string) (*Plan
 		planned = buildDeterministicOutline(course.Title, skeleton, totalLines)
 	}
 	mergePlannedChapters(&planned)
+	foldPlannedSubsections(&planned)
 	normalizePlannedOutline(&planned, course.Title, totalLines)
 	dedupePlannedSections(&planned)
 
@@ -541,6 +542,99 @@ func chooseChapterTitle(current string, titles []string) string {
 	return ""
 }
 
+func mergePlannedSectionInto(dst *PlannedSection, src PlannedSection) {
+	if src.StartLine > 0 && (dst.StartLine == 0 || src.StartLine < dst.StartLine) {
+		dst.StartLine = src.StartLine
+	}
+	if src.EndLine > dst.EndLine {
+		dst.EndLine = src.EndLine
+	}
+	if strings.TrimSpace(dst.Summary) == "" {
+		dst.Summary = src.Summary
+	}
+	if len(dst.Objectives) == 0 && len(src.Objectives) > 0 {
+		dst.Objectives = append([]string(nil), src.Objectives...)
+	}
+	if outline.IsBareSectionNumberTitle(dst.Title) && !outline.IsBareSectionNumberTitle(src.Title) &&
+		importer.SectionMergeKey(dst.Title) == importer.SectionMergeKey(src.Title) {
+		dst.Title = src.Title
+	}
+}
+
+// foldPlannedSubsections enforces the canonical Root -> Chapter -> Section hierarchy for every
+// planned chapter: sibling N.M.K sections (from AI output or deterministic skeleton order) are
+// folded into their N.M parent's source span instead of being materialized as section nodes. A
+// missing N.M parent is synthesized so a subsection can never survive as a sibling section.
+func foldPlannedSubsections(out *PlannedOutline) {
+	if out == nil {
+		return
+	}
+	type pendingSubsection struct {
+		sec  PlannedSection
+		info outline.SectionNumberInfo
+	}
+	for ci := range out.Chapters {
+		ch := &out.Chapters[ci]
+		if len(ch.Sections) == 0 {
+			continue
+		}
+		baseSections := make([]PlannedSection, 0, len(ch.Sections))
+		baseIndexBySection := make(map[string]int)
+		var subsections []pendingSubsection
+		for _, sec := range ch.Sections {
+			title := strings.TrimSpace(sec.Title)
+			if info, ok := outline.ParseSectionNumber(title); ok {
+				if info.Depth > 2 {
+					subsections = append(subsections, pendingSubsection{sec: sec, info: info})
+					continue
+				}
+				if info.Depth == 2 {
+					if idx, exists := baseIndexBySection[info.Section]; exists {
+						mergePlannedSectionInto(&baseSections[idx], sec)
+						continue
+					}
+					baseIndexBySection[info.Section] = len(baseSections)
+				}
+			}
+			baseSections = append(baseSections, sec)
+		}
+		if len(subsections) == 0 {
+			continue
+		}
+		for _, sub := range subsections {
+			idx, exists := baseIndexBySection[sub.info.Section]
+			if !exists {
+				baseSections = append(baseSections, PlannedSection{
+					Title:     sub.info.Section,
+					StartLine: sub.sec.StartLine,
+					EndLine:   sub.sec.EndLine,
+				})
+				idx = len(baseSections) - 1
+				baseIndexBySection[sub.info.Section] = idx
+				continue
+			}
+			parent := &baseSections[idx]
+			if sub.sec.StartLine > 0 && (parent.StartLine == 0 || sub.sec.StartLine < parent.StartLine) {
+				parent.StartLine = sub.sec.StartLine
+			}
+			if sub.sec.EndLine > parent.EndLine {
+				parent.EndLine = sub.sec.EndLine
+			}
+			if strings.TrimSpace(parent.Summary) == "" {
+				parent.Summary = sub.sec.Summary
+			}
+		}
+		sort.SliceStable(baseSections, func(i, j int) bool {
+			si, sj := baseSections[i], baseSections[j]
+			if si.StartLine > 0 && sj.StartLine > 0 && si.StartLine != sj.StartLine {
+				return si.StartLine < sj.StartLine
+			}
+			return false
+		})
+		ch.Sections = baseSections
+	}
+}
+
 // dedupePlannedSections collapses consecutive repeated sections and removes duplicate
 // section keys within a chapter (keeping the occurrence with the widest source span).
 func dedupePlannedSections(out *PlannedOutline) {
@@ -710,6 +804,9 @@ func materializePlannedNodes(courseID string, planned PlannedOutline, sourceMD s
 			secContent := sliceLinesText(lines, sec.StartLine, sec.EndLine)
 			if secContent == "" {
 				secContent = fmt.Sprintf("## %s\n\n%s\n", sec.Title, sec.Summary)
+			} else {
+				secContent = outline.NormalizeSubsectionHeadings(secContent)
+				secContent = outline.EnsureSectionHeading(secContent, sec.Title)
 			}
 			nodes = append(nodes, model.Node{
 				ID:              secID,

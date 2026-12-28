@@ -2,6 +2,7 @@ package curriculum_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"forklearn/internal/ai"
 	"forklearn/internal/curriculum"
 	"forklearn/internal/model"
+	"forklearn/internal/outline"
 	"forklearn/internal/store"
 )
 
@@ -849,22 +851,22 @@ func compilerPrinciplesSourceMD() string {
 	}, "\n")
 }
 
-func assertCompilerPrinciplesPlan(t *testing.T, outline curriculum.PlannedOutline, nodes []model.Node) {
+func assertCompilerPrinciplesPlan(t *testing.T, plan curriculum.PlannedOutline, nodes []model.Node) {
 	t.Helper()
-	if len(outline.Chapters) != 2 {
-		t.Fatalf("expected 2 chapters (第3章, 第5章), got %d: %+v", len(outline.Chapters), outline.Chapters)
+	if len(plan.Chapters) != 2 {
+		t.Fatalf("expected 2 chapters (第3章, 第5章), got %d: %+v", len(plan.Chapters), plan.Chapters)
 	}
-	if outline.Chapters[0].Title != "第3章 语法分析" {
-		t.Fatalf("chapter 0 title = %q, want %q", outline.Chapters[0].Title, "第3章 语法分析")
+	if plan.Chapters[0].Title != "第3章 语法分析" {
+		t.Fatalf("chapter 0 title = %q, want %q", plan.Chapters[0].Title, "第3章 语法分析")
 	}
-	if outline.Chapters[1].Title != "第5章 语义分析" {
-		t.Fatalf("chapter 1 title = %q, want %q", outline.Chapters[1].Title, "第5章 语义分析")
+	if plan.Chapters[1].Title != "第5章 语义分析" {
+		t.Fatalf("chapter 1 title = %q, want %q", plan.Chapters[1].Title, "第5章 语义分析")
 	}
 	var sec3, sec5 []string
-	for _, s := range outline.Chapters[0].Sections {
+	for _, s := range plan.Chapters[0].Sections {
 		sec3 = append(sec3, s.Title)
 	}
-	for _, s := range outline.Chapters[1].Sections {
+	for _, s := range plan.Chapters[1].Sections {
 		sec5 = append(sec5, s.Title)
 	}
 	want3 := []string{"3.1 文法与形式语言", "3.2 语法分析方法概述", "3.3 自上而下分析", "3.4 自上而下分析方法", "3.5 自下而上分析方法"}
@@ -883,6 +885,11 @@ func assertCompilerPrinciplesPlan(t *testing.T, outline curriculum.PlannedOutlin
 				}
 			}
 		}
+		if n.Kind == model.NodeKindChapter || n.Kind == model.NodeKindSection {
+			if info, ok := outline.ParseSectionNumber(strings.TrimSpace(n.Title)); ok && info.Depth > 2 {
+				t.Fatalf("%s node %q is a numbered subsection that must be folded into %s", n.Kind, n.Title, info.Section)
+			}
+		}
 	}
 	var sec34, sec53 string
 	for _, n := range nodes {
@@ -896,10 +903,13 @@ func assertCompilerPrinciplesPlan(t *testing.T, outline curriculum.PlannedOutlin
 			sec53 = n.ContentMD
 		}
 	}
+	if strings.Count(sec34, "### 3.4.1 ") != 1 || strings.Count(sec34, "### 3.4.2 ") != 1 {
+		t.Fatalf("folded section 3.4 must contain each subsection heading exactly once:\n%s", sec34)
+	}
 	if !strings.Contains(sec34, "3.4.1 正文。") || !strings.Contains(sec34, "3.4.2 正文。") {
 		t.Fatalf("folded section 3.4 lost sub-heading content:\n%s", sec34)
 	}
-	if !strings.Contains(sec53, "5.3.1 正文。") {
+	if strings.Count(sec53, "### 5.3.1 ") != 1 || !strings.Contains(sec53, "5.3.1 正文。") {
 		t.Fatalf("folded section 5.3 lost sub-heading content:\n%s", sec53)
 	}
 }
@@ -1023,5 +1033,349 @@ func TestPlannerFoldsAIMisplacedSectionChapters(t *testing.T) {
 	assertCompilerPrinciplesPlan(t, res.Outline, res.Nodes)
 	if len(res.TargetNodeIDs) != 10 {
 		t.Fatalf("expected 10 section lecture targets, got %d: %v", len(res.TargetNodeIDs), res.TargetNodeIDs)
+	}
+}
+
+func compilerPrinciplesFullSourceMD() string {
+	return strings.Join([]string{
+		"# 第3章 语法分析",
+		"## 3.1 文法的概念",
+		"3.1 正文。",
+		"## 3.2 语法分析方法概述",
+		"3.2 正文。",
+		"## 3.3 自上而下分析",
+		"3.3 正文。",
+		"# 3.4 自上而下分析方法",
+		"3.4 正文。",
+		"### 3.4.1 LL(1) 分析法",
+		"3.4.1 正文。",
+		"### 3.4.2 递归下降分析",
+		"3.4.2 正文。",
+		"# 3.5 自下而上分析方法",
+		"3.5 正文。",
+		"### 3.5.2 SLR(1) 分析",
+		"3.5.2 正文。",
+		"### 3.5.3 LALR(1) 分析",
+		"3.5.3 正文。",
+		"### 3.5.4 LR(1) 分析",
+		"3.5.4 正文。",
+		"### 3.5.5 二义性文法的处理",
+		"3.5.5 正文。",
+		"### 3.5.6 自下而上分析的错误处理",
+		"3.5.6 正文。",
+		"# 第5章 语义分析（1）：属性文法和语法制导翻译",
+		"## 5.1 属性文法",
+		"5.1 正文。",
+		"## 5.2 语法制导翻译",
+		"5.2 正文。",
+		"# 5.3 赋值语句的翻译",
+		"5.3 正文。",
+		"### 5.3.1 简单赋值语句",
+		"5.3.1 正文。",
+		"### 5.3.2 含数组引用的赋值语句",
+		"5.3.2 正文。",
+		"### 5.3.3 赋值语句的翻译（续）",
+		"5.3.3 正文。",
+		"# 5.4 布尔表达式的翻译",
+		"5.4 正文。",
+		"### 5.4.1 布尔表达式的翻译方法",
+		"5.4.1 正文。",
+		"### 5.4.2 短路代码的翻译",
+		"5.4.2 正文。",
+		"# 5.5 控制语句的翻译",
+		"5.5 正文。",
+		"### 5.5.1 条件语句的翻译",
+		"5.5.1 正文。",
+		"### 5.5.2 循环语句的翻译",
+		"5.5.2 正文。",
+		"### 5.5.3 跳转语句的翻译",
+		"5.5.3 正文。",
+		"### 5.5.4 过程调用的翻译",
+		"5.5.4 正文。",
+	}, "\n")
+}
+
+func assertCompilerPrinciplesFullPlan(t *testing.T, plan curriculum.PlannedOutline, nodes []model.Node) {
+	t.Helper()
+	if len(plan.Chapters) != 2 {
+		t.Fatalf("expected 2 chapters, got %d: %+v", len(plan.Chapters), plan.Chapters)
+	}
+	if plan.Chapters[0].Title != "第3章 语法分析" || plan.Chapters[1].Title != "第5章 语义分析" {
+		t.Fatalf("chapter titles = [%q, %q], want [第3章 语法分析, 第5章 语义分析]",
+			plan.Chapters[0].Title, plan.Chapters[1].Title)
+	}
+	var sec3, sec5 []string
+	for _, s := range plan.Chapters[0].Sections {
+		sec3 = append(sec3, s.Title)
+	}
+	for _, s := range plan.Chapters[1].Sections {
+		sec5 = append(sec5, s.Title)
+	}
+	want3 := []string{"3.1 文法的概念", "3.2 语法分析方法概述", "3.3 自上而下分析", "3.4 自上而下分析方法", "3.5 自下而上分析方法"}
+	want5 := []string{"5.1 属性文法", "5.2 语法制导翻译", "5.3 赋值语句的翻译", "5.4 布尔表达式的翻译", "5.5 控制语句的翻译"}
+	if !slices.Equal(sec3, want3) {
+		t.Fatalf("chapter 3 sections = %v, want %v", sec3, want3)
+	}
+	if !slices.Equal(sec5, want5) {
+		t.Fatalf("chapter 5 sections = %v, want %v", sec5, want5)
+	}
+
+	byTitle := make(map[string]model.Node)
+	for _, n := range nodes {
+		if n.Kind == model.NodeKindChapter || n.Kind == model.NodeKindSection {
+			if info, ok := outline.ParseSectionNumber(strings.TrimSpace(n.Title)); ok && info.Depth > 2 {
+				t.Fatalf("%s node %q is a numbered subsection that must be folded into %s", n.Kind, n.Title, info.Section)
+			}
+		}
+		if n.Kind == model.NodeKindSection {
+			byTitle[n.Title] = n
+		}
+	}
+	checks := []struct {
+		section  string
+		headings []string
+		bodies   []string
+	}{
+		{
+			section:  "3.4 自上而下分析方法",
+			headings: []string{"### 3.4.1 LL(1) 分析法", "### 3.4.2 递归下降分析"},
+			bodies:   []string{"3.4.1 正文。", "3.4.2 正文。"},
+		},
+		{
+			section: "3.5 自下而上分析方法",
+			headings: []string{
+				"### 3.5.2 SLR(1) 分析",
+				"### 3.5.3 LALR(1) 分析",
+				"### 3.5.4 LR(1) 分析",
+				"### 3.5.5 二义性文法的处理",
+				"### 3.5.6 自下而上分析的错误处理",
+			},
+			bodies: []string{"3.5.2 正文。", "3.5.3 正文。", "3.5.4 正文。", "3.5.5 正文。", "3.5.6 正文。"},
+		},
+		{
+			section:  "5.3 赋值语句的翻译",
+			headings: []string{"### 5.3.1 简单赋值语句", "### 5.3.2 含数组引用的赋值语句", "### 5.3.3 赋值语句的翻译（续）"},
+			bodies:   []string{"5.3.1 正文。", "5.3.2 正文。", "5.3.3 正文。"},
+		},
+		{
+			section:  "5.4 布尔表达式的翻译",
+			headings: []string{"### 5.4.1 布尔表达式的翻译方法", "### 5.4.2 短路代码的翻译"},
+			bodies:   []string{"5.4.1 正文。", "5.4.2 正文。"},
+		},
+		{
+			section: "5.5 控制语句的翻译",
+			headings: []string{
+				"### 5.5.1 条件语句的翻译",
+				"### 5.5.2 循环语句的翻译",
+				"### 5.5.3 跳转语句的翻译",
+				"### 5.5.4 过程调用的翻译",
+			},
+			bodies: []string{"5.5.1 正文。", "5.5.2 正文。", "5.5.3 正文。", "5.5.4 正文。"},
+		},
+	}
+	for _, check := range checks {
+		n, ok := byTitle[check.section]
+		if !ok {
+			t.Fatalf("missing section node %q in %v", check.section, byTitle)
+		}
+		for _, heading := range check.headings {
+			if count := strings.Count(n.ContentMD, heading); count != 1 {
+				t.Fatalf("section %q heading %q appears %d times, want 1:\n%s", check.section, heading, count, n.ContentMD)
+			}
+		}
+		for _, body := range check.bodies {
+			if count := strings.Count(n.ContentMD, body); count != 1 {
+				t.Fatalf("section %q body %q appears %d times, want 1:\n%s", check.section, body, count, n.ContentMD)
+			}
+		}
+	}
+}
+
+func assertBaseSectionTargets(t *testing.T, res *curriculum.PlanResult) {
+	t.Helper()
+	if len(res.TargetNodeIDs) != 10 {
+		t.Fatalf("expected 10 section lecture targets, got %d: %v", len(res.TargetNodeIDs), res.TargetNodeIDs)
+	}
+	targets := make(map[string]bool, len(res.TargetNodeIDs))
+	for _, id := range res.TargetNodeIDs {
+		targets[id] = true
+	}
+	sectionCount := 0
+	for _, n := range res.Nodes {
+		if n.Kind != model.NodeKindSection {
+			continue
+		}
+		sectionCount++
+		if !targets[n.ID] {
+			t.Fatalf("section %q (%s) should be a lecture target", n.Title, n.ID)
+		}
+	}
+	if sectionCount != 10 {
+		t.Fatalf("expected 10 materialized sections, got %d", sectionCount)
+	}
+}
+
+func TestPlannerDeterministicFoldsAllNumberedSubsections(t *testing.T) {
+	st, c := setupTestCourse(t, compilerPrinciplesFullSourceMD())
+	ctx := context.Background()
+
+	planner := curriculum.NewPlanner(st, func() ai.Engine { return nil })
+	res, err := planner.PlanCourseOutline(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("PlanCourseOutline: %v", err)
+	}
+	if res.UsedAI {
+		t.Fatal("expected deterministic outline")
+	}
+	assertCompilerPrinciplesFullPlan(t, res.Outline, res.Nodes)
+	assertBaseSectionTargets(t, res)
+
+	res2, err := planner.PlanCourseOutline(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("second PlanCourseOutline: %v", err)
+	}
+	assertCompilerPrinciplesFullPlan(t, res2.Outline, res2.Nodes)
+	assertBaseSectionTargets(t, res2)
+	if len(res2.Nodes) != len(res.Nodes) {
+		t.Fatalf("re-plan changed node count: first=%d second=%d", len(res.Nodes), len(res2.Nodes))
+	}
+}
+
+func TestPlannerFoldsFlattenedSiblingSubsectionsReturnedByAI(t *testing.T) {
+	sourceMD := compilerPrinciplesFullSourceMD()
+	st, c := setupTestCourse(t, sourceMD)
+	ctx := context.Background()
+
+	lines := strings.Split(sourceMD, "\n")
+	plainHeading := func(line string) string {
+		return strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
+	}
+	span := func(heading string) (int, int) {
+		start := -1
+		for i, line := range lines {
+			if plainHeading(line) == heading {
+				start = i + 1
+				break
+			}
+		}
+		if start < 0 {
+			t.Fatalf("fixture heading %q not found", heading)
+		}
+		end := len(lines)
+		for i := start; i < len(lines); i++ {
+			if strings.HasPrefix(strings.TrimSpace(lines[i]), "#") {
+				end = i
+				break
+			}
+		}
+		return start, end
+	}
+	section := func(title string) curriculum.PlannedSection {
+		start, end := span(title)
+		return curriculum.PlannedSection{
+			Title:      title,
+			Summary:    title + " 摘要",
+			Objectives: []string{"掌握 " + title},
+			StartLine:  start,
+			EndLine:    end,
+		}
+	}
+	chapter := func(title string, sectionTitles []string) curriculum.PlannedChapter {
+		start, _ := span(title)
+		end := start
+		sections := make([]curriculum.PlannedSection, 0, len(sectionTitles))
+		for _, secTitle := range sectionTitles {
+			sec := section(secTitle)
+			if sec.EndLine > end {
+				end = sec.EndLine
+			}
+			sections = append(sections, sec)
+		}
+		return curriculum.PlannedChapter{
+			Title:      title,
+			Summary:    title + " 摘要",
+			Objectives: []string{"掌握 " + title},
+			StartLine:  start,
+			EndLine:    end,
+			Sections:   sections,
+		}
+	}
+
+	planned := curriculum.PlannedOutline{
+		CourseTitle: "编译原理",
+		Summary:     "语法分析与语义分析。",
+		Objectives:  []string{"掌握语法分析", "理解语义分析"},
+		Chapters: []curriculum.PlannedChapter{
+			chapter("第3章 语法分析", []string{
+				"3.1 文法的概念",
+				"3.2 语法分析方法概述",
+				"3.3 自上而下分析",
+				"3.4 自上而下分析方法",
+				"3.4.1 LL(1) 分析法",
+				"3.4.2 递归下降分析",
+				"3.5 自下而上分析方法",
+				"3.5.2 SLR(1) 分析",
+				"3.5.3 LALR(1) 分析",
+				"3.5.4 LR(1) 分析",
+				"3.5.5 二义性文法的处理",
+				"3.5.6 自下而上分析的错误处理",
+			}),
+			chapter("第5章 语义分析（1）：属性文法和语法制导翻译", []string{
+				"5.1 属性文法",
+				"5.2 语法制导翻译",
+				"5.3 赋值语句的翻译",
+				"5.3.1 简单赋值语句",
+				"5.3.2 含数组引用的赋值语句",
+				"5.3.3 赋值语句的翻译（续）",
+				"5.4 布尔表达式的翻译",
+				"5.4.1 布尔表达式的翻译方法",
+				"5.4.2 短路代码的翻译",
+				"5.5 控制语句的翻译",
+				"5.5.1 条件语句的翻译",
+				"5.5.2 循环语句的翻译",
+				"5.5.3 跳转语句的翻译",
+				"5.5.4 过程调用的翻译",
+			}),
+		},
+	}
+	raw, err := json.Marshal(planned)
+	if err != nil {
+		t.Fatalf("marshal mock AI outline: %v", err)
+	}
+	eng := &mockEngine{
+		id: "mock:planner-compiler-flat-subsections",
+		structFn: func(ctx context.Context, req ai.StructuredRequest) (string, error) {
+			return string(raw), nil
+		},
+	}
+	planner := curriculum.NewPlanner(st, func() ai.Engine { return eng })
+	res, err := planner.PlanCourseOutline(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("PlanCourseOutline: %v", err)
+	}
+	if !res.UsedAI {
+		t.Fatal("expected UsedAI=true")
+	}
+	assertCompilerPrinciplesFullPlan(t, res.Outline, res.Nodes)
+	assertBaseSectionTargets(t, res)
+}
+
+func TestLectureTargetsSkipsLegacySubsectionSectionNodes(t *testing.T) {
+	nodes := []model.Node{
+		{ID: "ch3", Kind: model.NodeKindChapter, Title: "第3章 语法分析"},
+		{ID: "s34", ParentID: "ch3", Kind: model.NodeKindSection, Title: "3.4 自上而下分析方法"},
+		{ID: "s341", ParentID: "ch3", Kind: model.NodeKindSection, Title: "3.4.1 LL(1) 分析法"},
+		{ID: "ch5", Kind: model.NodeKindChapter, Title: "第5章 语义分析"},
+		{ID: "s531", ParentID: "ch5", Kind: model.NodeKindSection, Title: "5.3.1 简单赋值语句"},
+		{ID: "fork", ParentID: "s341", Kind: model.NodeKindFork, Title: "自定义"},
+	}
+	targets := curriculum.LectureTargets(nodes)
+	var ids []string
+	for _, target := range targets {
+		ids = append(ids, target.ID)
+	}
+	want := []string{"s34", "ch5"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("LectureTargets = %v, want %v", ids, want)
 	}
 }
