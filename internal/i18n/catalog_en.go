@@ -370,6 +370,7 @@ var englishCatalog = map[string]string{
 	"提交批改":      "Submit for correction",
 	"提问批注":      "Question annotation",
 	"提问批注 (%d)": "Question annotation (%d)",
+	"搜索":        "Search",
 	"搜索  %s":    "Search %s",
 	"搜索节点标题、摘要或讲义正文…": "Search node title, abstract, or handout text…",
 	"摘取教材题": "Excerpt from textbook topics",
@@ -872,4 +873,7 @@ var englishCatalog = map[string]string{
 	"%d 条提问 · 点击查看回答":  "%d questions · Click to view answer",
 	"%d 条提问":           "%d questions",
 	"继续提问":             "Ask follow-up",
+	"最小化":              "Minimize",
+	"最大化":              "Maximize",
+	"向下还原":             "Restore",
 }

@@ -29,6 +29,7 @@ type appCoreState struct {
 	ErrorRawOpen    *ui.Signal[bool]
 	FileDragOver    *ui.Signal[bool]
 	LayoutNarrow    *ui.Signal[bool]
+	WindowMaximized *ui.Signal[bool]
 
 	ActiveCourse *ui.Memo[model.Course]
 	ActiveNode   *ui.Memo[model.Node]
@@ -256,6 +257,7 @@ func (a *App) initState(in appStateInit) {
 		ErrorRawOpen:    ui.NewSignal(false),
 		FileDragOver:    ui.NewSignal(false),
 		LayoutNarrow:    ui.NewSignal(false),
+		WindowMaximized: ui.NewSignal(false),
 	}
 	a.appModalState = appModalState{
 		ConfirmOpen:      ui.NewSignal(false),

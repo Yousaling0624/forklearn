@@ -120,6 +120,10 @@ type App struct {
 	ctxMu sync.RWMutex
 	uiCtx *ui.Context
 
+	chromeMu       sync.RWMutex
+	windowControls WindowControls
+	windowHooksOff []func()
+
 	searchSeq atomic.Uint64
 
 	installCancelMu    sync.Mutex
@@ -186,6 +190,9 @@ type Options struct {
 	CopyClipboardFn func(text string)
 	InstallOptHook  func(runtimeenv.ToolID, runtimeenv.InstallOptions) runtimeenv.InstallOptions
 	OpenStoreFn     func(context.Context, string) (*store.Store, error)
+	// WindowControls attaches custom title bar controls without a native
+	// window; production uses AttachWindow instead.
+	WindowControls WindowControls
 }
 
 // New initializes the root App state from cfgMgr and st, preloading the initial courses and nodes.
@@ -208,6 +215,7 @@ func New(cfgMgr *config.Manager, st *store.Store, opts ...Options) (*App, error)
 	var copyClipboardFn func(string)
 	var installHook func(runtimeenv.ToolID, runtimeenv.InstallOptions) runtimeenv.InstallOptions
 	var openStoreFn = store.Open
+	var windowControls WindowControls
 	for _, opt := range opts {
 		if opt.Dialogs != nil {
 			dialogs = opt.Dialogs
@@ -250,6 +258,9 @@ func New(cfgMgr *config.Manager, st *store.Store, opts ...Options) (*App, error)
 		}
 		if opt.OpenStoreFn != nil {
 			openStoreFn = opt.OpenStoreFn
+		}
+		if opt.WindowControls != nil {
+			windowControls = opt.WindowControls
 		}
 	}
 	if rtMgr == nil {
@@ -353,6 +364,7 @@ func New(cfgMgr *config.Manager, st *store.Store, opts ...Options) (*App, error)
 		copyClipboardFn: copyClipboardFn,
 		installOptHook:  installHook,
 		openStoreFn:     openStoreFn,
+		windowControls:  windowControls,
 		forkChatEngine:  forkChatEngine,
 		quizEngine:      quizEngine,
 	}
@@ -374,6 +386,9 @@ func New(cfgMgr *config.Manager, st *store.Store, opts ...Options) (*App, error)
 		initialLectureProg: initialLectureProg,
 		language:           savedLanguage,
 	})
+	if windowControls != nil {
+		a.WindowMaximized.Set(windowControls.IsMaximized())
+	}
 
 	a.initMarkdownOptions()
 	lectureQueue.SetOnEvent(a.handleCurriculumEvent)

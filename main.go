@@ -7,6 +7,7 @@ import (
 	"forklearn/internal/config"
 	"forklearn/internal/store"
 	"forklearn/internal/uiapp"
+	"forklearn/resources"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -46,12 +47,20 @@ func main() {
 	}()
 
 	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
-			Title:   "ForkLearn",
-			Width:   1280,
-			Height:  820,
-			Content: ui.View(app.View),
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:             "ForkLearn",
+			Width:             1280,
+			Height:            820,
+			MinWidth:          960,
+			MinHeight:         640,
+			TitleBarStyle:     mygo.TitleBarHidden,
+			HideWindowButtons: true,
+			Content:           ui.View(app.View),
 		})
+		if err := win.SetIcon(resources.IconPNG); err != nil {
+			log.Printf("set window icon: %v", err)
+		}
+		app.AttachWindow(win)
 	})
 
 	if err := mygo.App.Run(); err != nil {

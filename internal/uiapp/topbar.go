@@ -3,21 +3,39 @@ package uiapp
 import (
 	"forklearn/internal/ai"
 	"forklearn/internal/i18n"
+	"forklearn/resources"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+// topbarBrandBitmap is decoded once from the embedded app icon so the top bar
+// brand mark matches the native window/taskbar icon; nil falls back to a glyph.
+var topbarBrandBitmap *ui.Bitmap
+
+func init() {
+	if bmp, err := ui.DecodeBitmapScaled(resources.IconPNG, 96); err == nil {
+		topbarBrandBitmap = bmp
+	}
+}
+
 var (
 	topBarStyle = s.Of(
 		s.Width(s.Fill),
-		s.Height(56),
+		s.Height(52),
 		s.PaddingX(16),
 		s.Gap(8),
 		s.Align(s.Center),
 		s.Background(macToolbarBg),
 		s.BorderWidth(0, 0, 1, 0),
 		s.BorderColor(macSeparator),
+		s.NoShrink(true),
+	)
+	brandIconStyle = s.Of(
+		s.Width(24),
+		s.Height(24),
+		s.Radius(7),
+		s.NoShrink(true),
 	)
 	brandMarkStyle = s.Of(
 		s.Width(24),
@@ -51,16 +69,32 @@ var (
 )
 
 func (a *App) renderTopBar() {
-	ui.Row().Style(topBarStyle).Children(func() {
+	controls := a.currentWindowControls()
+	barStyle := s.Of(
+		topBarStyle,
+		s.When(a.LayoutNarrow, s.PaddingX(12), s.Gap(6)),
+	)
+	if controls != nil {
+		barStyle = s.Of(barStyle, s.PaddingRight(10))
+	}
+	ui.Row().DragWindow().Style(barStyle).Children(func() {
 		// Left: Brand mark + Course switcher + Quick New/Import.
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-			ui.Box().Style(brandMarkStyle).Children(func() {
-				ui.Text("✦").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macPrimaryText))
+			if topbarBrandBitmap != nil {
+				ui.Image(topbarBrandBitmap).Style(brandIconStyle)
+			} else {
+				ui.Box().Style(brandMarkStyle).Children(func() {
+					ui.Text("✦").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macPrimaryText))
+				})
+			}
+			ui.Show(func() bool {
+				return !a.LayoutNarrow.Get()
+			}, func() {
+				ui.Text("ForkLearn").Style(brandStyle)
 			})
-			ui.Text("ForkLearn").Style(brandStyle)
 		})
 
-		ui.Box().Style(s.Width(1), s.Height(16), s.Background(macSeparator))
+		ui.Box().Style(s.Width(1), s.Height(16), s.Background(macSeparator), s.NoShrink(true))
 
 		ui.Button(func() string {
 			c := a.ActiveCourse.Get()
@@ -68,7 +102,9 @@ func (a *App) renderTopBar() {
 				return i18n.T("暂无课程 ▾")
 			}
 			return c.Title + " ▾"
-		}).Label(i18n.T("切换课程")).Style(courseMenuBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
+		}).Label(i18n.T("切换课程")).Style(
+			s.Of(courseMenuBtnStyle, s.When(a.LayoutNarrow, s.MaxWidth(150))),
+		).PopoverMenuButton(func(m *ui.Menu) {
 			courses := a.Courses.Get()
 			activeID := a.ActiveCourseID.Get()
 			if len(courses) == 0 {
@@ -124,9 +160,13 @@ func (a *App) renderTopBar() {
 
 		ui.Box().Style(s.Grow(1))
 
-		// Right: Spotlight search pill, AI engine pill, Settings.
-		searchLabel := i18n.Tf("搜索  %s", ui.ShortcutText(ui.Cmd, ui.KeyK))
-		ui.Button(searchLabel).Label(i18n.T("全局搜索")).Style(searchTriggerBtnStyle).OnClick(func() {
+		// Right: Spotlight search pill, AI engine pill, Settings, window controls.
+		ui.Button(func() string {
+			if a.LayoutNarrow.Get() {
+				return i18n.T("搜索")
+			}
+			return i18n.Tf("搜索  %s", ui.ShortcutText(ui.Cmd, ui.KeyK))
+		}).Label(i18n.T("全局搜索")).Style(searchTriggerBtnStyle).OnClick(func() {
 			a.OpenSearch()
 		})
 
@@ -136,7 +176,9 @@ func (a *App) renderTopBar() {
 				lbl = i18n.T("离线检索模式")
 			}
 			return "● " + lbl + " ▾"
-		}).Label(i18n.T("切换 AI 引擎")).Style(engineMenuBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
+		}).Label(i18n.T("切换 AI 引擎")).Style(
+			s.Of(engineMenuBtnStyle, s.When(a.LayoutNarrow, s.MaxWidth(130))),
+		).PopoverMenuButton(func(m *ui.Menu) {
 			sel := a.ActiveEngineSel.Get()
 			m.Item(i18n.T("自动选择最佳引擎")).
 				Checked(sel.Kind == ai.SelectionAuto || sel.Kind == "").
@@ -207,6 +249,10 @@ func (a *App) renderTopBar() {
 		ui.Button(i18n.T("设置")).Style(ghostBtnStyle).OnClick(func() {
 			a.OpenSettingsModal()
 		})
+
+		if controls != nil {
+			a.renderWindowControls(controls)
+		}
 	})
 }
 
