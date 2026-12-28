@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/mathrender"
 	"forklearn/internal/model"
 
@@ -91,7 +92,7 @@ func (a *App) initMarkdownOptions() {
 			Math: func(tex string) {
 				a.mathRenderer.RenderBlock(tex, func(copied string) {
 					a.copyText(copied)
-					a.StatusMessage.Set("已复制 TeX 公式源码")
+					a.StatusMessage.Set(i18n.T("已复制 TeX 公式源码"))
 				})
 			},
 			CodeBlock: func(b *markdown.CodeBlockView) {
@@ -104,11 +105,11 @@ func (a *App) initMarkdownOptions() {
 					return
 				}
 				m.Separator()
-				m.Item("快速提问").OnClick(func() {
+				m.Item(i18n.T("快速提问")).OnClick(func() {
 					a.captureQuickSelection("lesson", a.ActiveNodeID.Peek(), sel)
 					a.StartQuickAskFromSelection()
 				})
-				m.Item("转为分支").OnClick(func() {
+				m.Item(i18n.T("转为分支")).OnClick(func() {
 					a.captureQuickSelection("lesson", a.ActiveNodeID.Peek(), sel)
 					a.StartForkFromSelection()
 				})
@@ -184,11 +185,11 @@ func (a *App) renderSelectableMarkdown(
 			return
 		}
 		m.Separator()
-		m.Item("快速提问").OnClick(func() {
+		m.Item(i18n.T("快速提问")).OnClick(func() {
 			a.ApplySelection(targetType, targetIDFn(), anchor)
 			a.StartQuickAskFromSelection()
 		})
-		m.Item("转为分支").OnClick(func() {
+		m.Item(i18n.T("转为分支")).OnClick(func() {
 			a.ApplySelection(targetType, targetIDFn(), anchor)
 			a.StartForkFromSelection()
 		})
@@ -222,22 +223,22 @@ func (a *App) renderSelectionFloatingBar() {
 				q := truncateRunes(a.SelectedQuote.Get(), 36)
 				occ := a.SelectedOccurrence.Get()
 				if occ > 1 {
-					return "已划选：「" + q + "」 #" + itoa(occ)
+					return i18n.Tf("已划选：「%s」 #%d", q, occ)
 				}
-				return "已划选：「" + q + "」"
+				return i18n.Tf("已划选：「%s」", q)
 			}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary), s.SingleLine(true), s.Grow(1))
 
-			primaryButton("快速提问").OnClick(func() {
+			primaryButton(i18n.T("快速提问")).OnClick(func() {
 				a.StartQuickAskFromSelection()
 			})
-			ui.Button("转为分支").Style(treeActionBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("转为分支")).Style(treeActionBtnStyle).OnClick(func() {
 				a.StartForkFromSelection()
 			})
-			ui.Button("复制").Style(compactBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("复制")).Style(compactBtnStyle).OnClick(func() {
 				a.copyText(a.SelectedQuote.Peek())
-				a.StatusMessage.Set("已复制所选片段")
+				a.StatusMessage.Set(i18n.T("已复制所选片段"))
 			})
-			ui.Button("取消").Style(compactBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("取消")).Style(compactBtnStyle).OnClick(func() {
 				a.ClearSelection()
 			})
 		})
@@ -254,9 +255,9 @@ func (a *App) renderLocatedAnchorBanner() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Text(func() string {
 					qa := a.HighlightedAnchor.Get()
-					return "原文定位命中（第 " + itoa(qa.Occurrence) + " 处）"
+					return i18n.Tf("原文定位命中（第 %d 处）", qa.Occurrence)
 				}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
-				ui.Button("关闭定位").Style(compactBtnStyle).OnClick(func() {
+				ui.Button(i18n.T("关闭定位")).Style(compactBtnStyle).OnClick(func() {
 					a.HighlightedAnchor.Set(model.QuickAsk{})
 				})
 			})

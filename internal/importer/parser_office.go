@@ -3,6 +3,7 @@ package importer
 import (
 	"archive/zip"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"forklearn/internal/i18n"
 )
 
 type ooxmlRelationships struct {
@@ -222,7 +225,7 @@ func ParseDOCX(filePath, assetsDir, assetPrefix string) (string, []string, error
 
 	content := strings.TrimSpace(strings.Join(blocks, "\n\n"))
 	if content == "" {
-		return "", savedAssets, fmt.Errorf("docx 未提取到有效文本或图片内容")
+		return "", savedAssets, errors.New(i18n.T("docx 未提取到有效文本或图片内容"))
 	}
 	return content, savedAssets, nil
 }
@@ -243,7 +246,7 @@ func ParsePPTX(filePath, assetsDir, assetPrefix string) (string, []string, error
 		}
 	}
 	if len(slidePaths) == 0 {
-		return "", nil, fmt.Errorf("pptx 未找到幻灯片内容 (ppt/slides/slide*.xml)")
+		return "", nil, errors.New(i18n.T("pptx 未找到幻灯片内容 (ppt/slides/slide*.xml)"))
 	}
 	sort.Slice(slidePaths, func(i, j int) bool {
 		return CompareNatural(slidePaths[i], slidePaths[j]) < 0
@@ -315,7 +318,7 @@ func ParsePPTX(filePath, assetsDir, assetPrefix string) (string, []string, error
 
 	content := strings.TrimSpace(strings.Join(sections, "\n\n"))
 	if content == "" {
-		return "", savedAssets, fmt.Errorf("pptx 未提取到有效文本或图片内容")
+		return "", savedAssets, errors.New(i18n.T("pptx 未提取到有效文本或图片内容"))
 	}
 	return content, savedAssets, nil
 }

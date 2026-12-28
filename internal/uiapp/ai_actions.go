@@ -3,13 +3,13 @@ package uiapp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/runtimeenv"
 
@@ -33,7 +33,7 @@ func (a *App) RefreshAIEnginesAsync() {
 
 // RescanAIEnginesAsync performs a user-initiated rescan of local Agent CLIs with explicit status feedback.
 func (a *App) RescanAIEnginesAsync() {
-	a.StatusMessage.Set("正在扫描本机 AI 引擎…")
+	a.StatusMessage.Set(i18n.T("正在扫描本机 AI 引擎…"))
 	a.refreshAIEnginesAsync(true)
 }
 
@@ -69,7 +69,7 @@ func (a *App) refreshAIEnginesAsync(reportStatus bool) {
 		wg.Wait()
 		a.Post(func() {
 			if err != nil {
-				a.ErrorMessage.Set("刷新 AI 引擎失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("刷新 AI 引擎失败：%s", err.Error()))
 				return
 			}
 			a.CLIStatuses.Set(clis)
@@ -88,7 +88,7 @@ func (a *App) refreshAIEnginesAsync(reportStatus bool) {
 						}
 					}
 				}
-				a.StatusMessage.Set(fmt.Sprintf("已扫描本机引擎：检测到 %d 个已安装（%d 个已登录），当前：%s", installedCount, loggedInCount, label))
+				a.StatusMessage.Set(i18n.Tf("已扫描本机引擎：检测到 %d 个已安装（%d 个已登录），当前：%s", installedCount, loggedInCount, label))
 			}
 		})
 	}()
@@ -102,7 +102,7 @@ func (a *App) SelectActiveEngine(sel ai.EngineSelection) {
 		ctx := context.Background()
 		if err := aiMgr.SetSelection(ctx, sel); err != nil {
 			a.Post(func() {
-				a.ErrorMessage.Set("保存激活引擎失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("保存激活引擎失败：%s", err.Error()))
 			})
 			return
 		}
@@ -110,7 +110,7 @@ func (a *App) SelectActiveEngine(sel ai.EngineSelection) {
 		a.Post(func() {
 			a.ActiveEngineSel.Set(sel)
 			a.ActiveEngineLabel.Set(label)
-			a.StatusMessage.Set("已切换当前 AI 引擎：" + label)
+			a.StatusMessage.Set(i18n.Tf("已切换当前 AI 引擎：%s", label))
 		})
 	}()
 }
@@ -136,7 +136,7 @@ func (a *App) StartCLIInstall(cliID ai.CLIID) {
 	a.CLIInstallBusy.Set(true)
 	a.CLIInstallTarget.Set(string(cliID))
 	a.CLIInstallPercent.Set(0.05)
-	a.CLIInstallLastLine.Set("正在检测 Node.js / Bun 运行环境…")
+	a.CLIInstallLastLine.Set(i18n.T("正在检测 Node.js / Bun 运行环境…"))
 	a.CLIInstallLogs.Set("")
 	a.ErrorMessage.Set("")
 
@@ -183,12 +183,12 @@ func (a *App) StartCLIInstall(cliID ai.CLIID) {
 			a.NodeEnv.Set(nodeSt)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
-					a.StatusMessage.Set("已取消 CLI 安装")
+					a.StatusMessage.Set(i18n.T("已取消 CLI 安装"))
 				} else {
 					a.ErrorMessage.Set(err.Error())
 				}
 			} else {
-				a.StatusMessage.Set(fmt.Sprintf("%s CLI 安装完成", cliID))
+				a.StatusMessage.Set(i18n.Tf("%s CLI 安装完成", cliID))
 			}
 		})
 		a.RefreshAIEnginesAsync()
@@ -220,12 +220,12 @@ func (a *App) RecheckNodeAndRetryCLI() {
 			a.NodeEnv.Set(st)
 			if st.Available() {
 				a.NodeGuideOpen.Set(false)
-				a.StatusMessage.Set("已检测到 Node.js / Bun 环境，继续安装 CLI")
+				a.StatusMessage.Set(i18n.T("已检测到 Node.js / Bun 环境，继续安装 CLI"))
 				if targetCLI != "" {
 					a.StartCLIInstall(ai.CLIID(targetCLI))
 				}
 			} else {
-				a.StatusMessage.Set("仍未检测到 Node.js / Bun，安装完成后请重启终端或重试检测")
+				a.StatusMessage.Set(i18n.T("仍未检测到 Node.js / Bun，安装完成后请重启终端或重试检测"))
 			}
 		})
 	}()
@@ -239,7 +239,7 @@ func (a *App) CopyNodeInstallCommand() {
 	} else {
 		mygo.Clipboard.WriteText(guide.QuickCommand)
 	}
-	a.StatusMessage.Set("已复制安装命令：" + guide.QuickCommand)
+	a.StatusMessage.Set(i18n.Tf("已复制安装命令：%s", guide.QuickCommand))
 }
 
 // LaunchCLITerminalLogin opens the system terminal to run the CLI's official login command.
@@ -252,10 +252,10 @@ func (a *App) LaunchCLITerminalLogin(cli ai.CLIStatus) {
 		err := launcher(string(cli.Kind), cli.ExecutablePath)
 		a.Post(func() {
 			if err != nil {
-				a.ErrorMessage.Set("拉起终端登录失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("拉起终端登录失败：%s", err.Error()))
 				return
 			}
-			a.StatusMessage.Set(fmt.Sprintf("已拉起系统终端执行 %s 登录，完成后请点击「刷新状态」", cli.Name))
+			a.StatusMessage.Set(i18n.Tf("已拉起系统终端执行 %s 登录，完成后请点击「刷新状态」", cli.Name))
 		})
 	}()
 }
@@ -288,7 +288,7 @@ func (a *App) EditAIProvider(p model.AIProvider) {
 func (a *App) AddManualProviderModel() {
 	raw := strings.TrimSpace(a.ProviderManualModel.Peek())
 	if raw == "" {
-		a.ProviderFormError.Set("请输入要手动添加的模型 ID")
+		a.ProviderFormError.Set(i18n.T("请输入要手动添加的模型 ID"))
 		return
 	}
 	parts := strings.FieldsFunc(raw, func(r rune) bool {
@@ -300,7 +300,7 @@ func (a *App) AddManualProviderModel() {
 	a.ProviderFormModels.Set(deduped)
 	a.ProviderManualModel.Set("")
 	a.ProviderFormError.Set("")
-	a.ProviderFormStatus.Set(fmt.Sprintf("已添加模型，当前共 %d 个模型", len(deduped)))
+	a.ProviderFormStatus.Set(i18n.Tf("已添加模型，当前共 %d 个模型", len(deduped)))
 }
 
 // RemoveProviderModel removes a single model ID from the custom provider form list.
@@ -322,12 +322,12 @@ func (a *App) FetchProviderModelsAsync() {
 	baseURL := strings.TrimSpace(a.ProviderFormBaseURL.Peek())
 	apiKey := strings.TrimSpace(a.ProviderFormAPIKey.Peek())
 	if baseURL == "" {
-		a.ProviderFormError.Set("请先填写 Base URL")
+		a.ProviderFormError.Set(i18n.T("请先填写 Base URL"))
 		return
 	}
 	a.ProviderFormBusy.Set(true)
 	a.ProviderFormError.Set("")
-	a.ProviderFormStatus.Set("正在从 /v1/models 拉取模型列表…")
+	a.ProviderFormStatus.Set(i18n.T("正在从 /v1/models 拉取模型列表…"))
 
 	client := a.httpClient
 	if client == nil {
@@ -340,13 +340,13 @@ func (a *App) FetchProviderModelsAsync() {
 		a.Post(func() {
 			a.ProviderFormBusy.Set(false)
 			if err != nil {
-				a.ProviderFormError.Set("拉取模型失败：" + err.Error())
+				a.ProviderFormError.Set(i18n.Tf("拉取模型失败：%s", err.Error()))
 				a.ProviderFormStatus.Set("")
 				return
 			}
 			merged := ai.DedupeModelIDs(append(existing, fetched...))
 			a.ProviderFormModels.Set(merged)
-			a.ProviderFormStatus.Set(fmt.Sprintf("已拉取 %d 个模型（列表共 %d 个）", len(fetched), len(merged)))
+			a.ProviderFormStatus.Set(i18n.Tf("已拉取 %d 个模型（列表共 %d 个）", len(fetched), len(merged)))
 		})
 	}()
 }
@@ -359,7 +359,7 @@ func (a *App) TestProviderConnectionAsync() {
 	baseURL := strings.TrimSpace(a.ProviderFormBaseURL.Peek())
 	apiKey := strings.TrimSpace(a.ProviderFormAPIKey.Peek())
 	if baseURL == "" {
-		a.ProviderFormError.Set("请先填写 Base URL")
+		a.ProviderFormError.Set(i18n.T("请先填写 Base URL"))
 		return
 	}
 	models := a.ProviderFormModels.Peek()
@@ -370,7 +370,7 @@ func (a *App) TestProviderConnectionAsync() {
 
 	a.ProviderFormBusy.Set(true)
 	a.ProviderFormError.Set("")
-	a.ProviderFormStatus.Set("正在测试模型源连通性…")
+	a.ProviderFormStatus.Set(i18n.T("正在测试模型源连通性…"))
 
 	client := a.httpClient
 	if client == nil {
@@ -382,7 +382,7 @@ func (a *App) TestProviderConnectionAsync() {
 		a.Post(func() {
 			a.ProviderFormBusy.Set(false)
 			if err != nil {
-				a.ProviderFormError.Set("连通性测试失败：" + err.Error())
+				a.ProviderFormError.Set(i18n.Tf("连通性测试失败：%s", err.Error()))
 				a.ProviderFormStatus.Set("")
 				return
 			}
@@ -404,11 +404,11 @@ func (a *App) SaveAIProviderAsync() {
 	models = ai.DedupeModelIDs(models)
 
 	if name == "" {
-		a.ProviderFormError.Set("请填写模型源名称")
+		a.ProviderFormError.Set(i18n.T("请填写模型源名称"))
 		return
 	}
 	if baseURL == "" {
-		a.ProviderFormError.Set("请填写 Base URL")
+		a.ProviderFormError.Set(i18n.T("请填写 Base URL"))
 		return
 	}
 
@@ -435,7 +435,7 @@ func (a *App) SaveAIProviderAsync() {
 		}
 		if err != nil {
 			a.Post(func() {
-				a.ProviderFormError.Set("保存模型源失败：" + err.Error())
+				a.ProviderFormError.Set(i18n.Tf("保存模型源失败：%s", err.Error()))
 			})
 			return
 		}
@@ -446,8 +446,8 @@ func (a *App) SaveAIProviderAsync() {
 			a.ActiveEngineSel.Set(sel)
 			a.ActiveEngineLabel.Set(label)
 			a.ResetProviderForm()
-			a.ProviderFormStatus.Set("已保存模型源：" + name)
-			a.StatusMessage.Set("已保存自定义模型源：" + name)
+			a.ProviderFormStatus.Set(i18n.Tf("已保存模型源：%s", name))
+			a.StatusMessage.Set(i18n.Tf("已保存自定义模型源：%s", name))
 		})
 	}()
 }
@@ -462,7 +462,7 @@ func (a *App) DeleteAIProviderAsync(providerID string) {
 		ctx := context.Background()
 		if err := st.DeleteAIProvider(ctx, providerID); err != nil {
 			a.Post(func() {
-				a.ErrorMessage.Set("删除模型源失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("删除模型源失败：%s", err.Error()))
 			})
 			return
 		}
@@ -479,7 +479,7 @@ func (a *App) DeleteAIProviderAsync(providerID string) {
 			if editingID == providerID {
 				a.ResetProviderForm()
 			}
-			a.StatusMessage.Set("已删除自定义模型源")
+			a.StatusMessage.Set(i18n.T("已删除自定义模型源"))
 		})
 	}()
 }

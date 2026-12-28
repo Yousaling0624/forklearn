@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
 )
@@ -90,7 +91,7 @@ func NormalizeOpenAIBaseURL(raw string) string {
 func FetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiKey string) ([]string, error) {
 	base := NormalizeOpenAIBaseURL(baseURL)
 	if base == "" {
-		return nil, errors.New("Base URL 不能为空")
+		return nil, errors.New(i18n.T("Base URL 不能为空"))
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}
@@ -107,7 +108,7 @@ func FetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("请求 /models 失败：%w", err)
+		return nil, fmt.Errorf("%s%w", i18n.T("请求 /models 失败："), err)
 	}
 	defer resp.Body.Close()
 
@@ -126,7 +127,7 @@ func FetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("解析 /models 响应失败：%w", err)
+		return nil, fmt.Errorf("%s%w", i18n.T("解析 /models 响应失败："), err)
 	}
 
 	var ids []string
@@ -145,7 +146,7 @@ func FetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 	ids = DedupeModelIDs(ids)
 	sort.Strings(ids)
 	if len(ids) == 0 {
-		return nil, errors.New("接口返回成功，但未发现可用模型 ID，请尝试手动添加模型")
+		return nil, errors.New(i18n.T("接口返回成功，但未发现可用模型 ID，请尝试手动添加模型"))
 	}
 	return ids, nil
 }
@@ -155,7 +156,7 @@ func FetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 func TestProviderConnection(ctx context.Context, client *http.Client, baseURL, apiKey, modelID string) (time.Duration, string, error) {
 	base := NormalizeOpenAIBaseURL(baseURL)
 	if base == "" {
-		return 0, "", errors.New("Base URL 不能为空")
+		return 0, "", errors.New(i18n.T("Base URL 不能为空"))
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}
@@ -168,7 +169,7 @@ func TestProviderConnection(ctx context.Context, client *http.Client, baseURL, a
 		if err != nil {
 			return elapsed, "", err
 		}
-		return elapsed, fmt.Sprintf("连通正常（%dms，拉取到 %d 个模型）", elapsed.Milliseconds(), len(models)), nil
+		return elapsed, i18n.Tf("连通正常（%dms，拉取到 %d 个模型）", elapsed.Milliseconds(), len(models)), nil
 	}
 
 	payload := map[string]any{
@@ -192,7 +193,7 @@ func TestProviderConnection(ctx context.Context, client *http.Client, baseURL, a
 	resp, err := client.Do(req)
 	elapsed := time.Since(start)
 	if err != nil {
-		return elapsed, "", fmt.Errorf("连接失败：%w", err)
+		return elapsed, "", fmt.Errorf("%s%w", i18n.T("连接失败："), err)
 	}
 	defer resp.Body.Close()
 
@@ -200,7 +201,7 @@ func TestProviderConnection(ctx context.Context, client *http.Client, baseURL, a
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return elapsed, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(body)), 200))
 	}
-	return elapsed, fmt.Sprintf("连通正常（%dms，模型 %s 响应成功）", elapsed.Milliseconds(), strings.TrimSpace(modelID)), nil
+	return elapsed, i18n.Tf("连通正常（%dms，模型 %s 响应成功）", elapsed.Milliseconds(), strings.TrimSpace(modelID)), nil
 }
 
 // OpenAIEngine implements Engine for a custom OpenAI-compatible HTTP SSE provider.
@@ -243,14 +244,14 @@ func (e *OpenAIEngine) DisplayName() string {
 func (e *OpenAIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk func(Chunk)) error {
 	base := NormalizeOpenAIBaseURL(e.Provider.BaseURL)
 	if base == "" {
-		return errors.New("自定义模型源 Base URL 不能为空")
+		return errors.New(i18n.T("自定义模型源 Base URL 不能为空"))
 	}
 	modelID := strings.TrimSpace(req.Model)
 	if modelID == "" {
 		modelID = e.ModelID
 	}
 	if modelID == "" {
-		return fmt.Errorf("模型源 %s 未选择模型 ID", e.Provider.Name)
+		return errors.New(i18n.Tf("模型源 %s 未选择模型 ID", e.Provider.Name))
 	}
 
 	messages := buildOpenAIMessages(req)
@@ -280,13 +281,13 @@ func (e *OpenAIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk 
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("请求模型源 %s 失败：%w", e.Provider.Name, err)
+		return fmt.Errorf("%s%w", i18n.Tf("请求模型源 %s 失败：", e.Provider.Name), err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-		return fmt.Errorf("模型源 %s 返回 HTTP %d: %s", e.Provider.Name, resp.StatusCode, truncateRunes(strings.TrimSpace(string(errBody)), 240))
+		return errors.New(i18n.Tf("模型源 %s 返回 HTTP %d: %s", e.Provider.Name, resp.StatusCode, truncateRunes(strings.TrimSpace(string(errBody)), 240)))
 	}
 
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -367,7 +368,7 @@ func (e *OpenAIEngine) parseSSEStream(r io.Reader, onChunk func(Chunk)) error {
 			continue
 		}
 		if ev.Error != nil && strings.TrimSpace(ev.Error.Message) != "" {
-			return fmt.Errorf("模型源流式错误：%s", ev.Error.Message)
+			return errors.New(i18n.Tf("模型源流式错误：%s", ev.Error.Message))
 		}
 		if len(ev.Choices) > 0 {
 			delta := ev.Choices[0].Delta.Content
@@ -383,7 +384,7 @@ func (e *OpenAIEngine) parseSSEStream(r io.Reader, onChunk func(Chunk)) error {
 		}
 	}
 	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("读取 SSE 流失败：%w", err)
+		return fmt.Errorf("%s%w", i18n.T("读取 SSE 流失败："), err)
 	}
 	return nil
 }
@@ -392,7 +393,7 @@ func (e *OpenAIEngine) parseSSEStream(r io.Reader, onChunk func(Chunk)) error {
 func (e *OpenAIEngine) GenerateStructured(ctx context.Context, req StructuredRequest) (string, error) {
 	prompt := strings.TrimSpace(req.Prompt)
 	if strings.TrimSpace(req.SchemaHint) != "" {
-		prompt += "\n\n请严格按以下 JSON 结构输出，不要包含多余解释：\n" + strings.TrimSpace(req.SchemaHint)
+		prompt += i18n.T("\n\n请严格按以下 JSON 结构输出，不要包含多余解释：\n") + strings.TrimSpace(req.SchemaHint)
 	}
 	var buf strings.Builder
 	err := e.StreamChat(ctx, ChatRequest{
@@ -418,12 +419,12 @@ func (e *OpenAIEngine) GenerateStructured(ctx context.Context, req StructuredReq
 // ParseText implements importer.TextModelParser so custom OpenAI-compatible providers can clean
 // and structure text extracted from DOCX/PPTX/TXT documents during import.
 func (e *OpenAIEngine) ParseText(ctx context.Context, fileName string, rawText string) (string, error) {
-	prompt := fmt.Sprintf(
+	prompt := i18n.Tf(
 		"以下是文档 `%s` 的原始提取文本，请将其整理为结构清晰、保留标题层级与公式的 Markdown 内容。若内容完全为乱码或无法辨识，请仅在第一行输出 `PARSE_ERROR: 无法辨识`。\n\n---\n%s",
 		fileName, rawText,
 	)
 	return e.GenerateStructured(ctx, StructuredRequest{
-		SystemPrompt: "你是教材文档整理助手，请忠实保留原文信息并输出规范 Markdown。",
+		SystemPrompt: i18n.T("你是教材文档整理助手，请忠实保留原文信息并输出规范 Markdown。"),
 		Prompt:       prompt,
 	})
 }
@@ -435,7 +436,7 @@ func buildOpenAIMessages(req ChatRequest) []map[string]string {
 		sysParts = append(sysParts, s)
 	}
 	if ctxSum := strings.TrimSpace(req.ContextSummary); ctxSum != "" {
-		sysParts = append(sysParts, "## 当前学习上下文\n"+ctxSum)
+		sysParts = append(sysParts, i18n.T("## 当前学习上下文\n")+ctxSum)
 	}
 	if len(sysParts) > 0 {
 		msgs = append(msgs, map[string]string{

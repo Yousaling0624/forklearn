@@ -60,6 +60,25 @@ func newTestApp(t *testing.T, dialogs uiapp.DialogHost, extra ...uiapp.Options) 
 		_ = st.Close()
 		t.Fatalf("ensure builtin seed: %v", err)
 	}
+	hasAIMgr := false
+	for _, opt := range extra {
+		if opt.AIMgr != nil {
+			hasAIMgr = true
+			break
+		}
+	}
+	if !hasAIMgr {
+		emptyScanner := &ai.CLIScanner{
+			RuntimeDir:   st.RuntimeDir(),
+			LookPathFn:   func(string) (string, error) { return "", os.ErrNotExist },
+			StatFn:       func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
+			GetenvFn:     func(string) string { return "" },
+			RunVersionFn: func(context.Context, string) string { return "" },
+		}
+		extra = append(extra, uiapp.Options{
+			AIMgr: ai.NewManager(st, st.RuntimeDir(), ai.ManagerOptions{Scanner: emptyScanner}),
+		})
+	}
 	opts := append([]uiapp.Options{{Dialogs: dialogs}}, extra...)
 	app, err := uiapp.New(cfgMgr, st, opts...)
 	if err != nil {

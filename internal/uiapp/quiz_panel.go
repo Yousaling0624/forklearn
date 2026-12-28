@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/quiz"
 	"forklearn/internal/tree"
@@ -108,7 +109,7 @@ func (a *App) loadExercisesAsync() {
 				return
 			}
 			if err != nil {
-				a.ErrorMessage.Set("加载习题列表失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("加载习题列表失败：%s", err.Error()))
 				return
 			}
 			a.Exercises.Set(items)
@@ -127,16 +128,16 @@ func (a *App) ExtractExercisesAsync() {
 	nodeID := a.ActiveNodeID.Peek()
 	includeSubtree := a.QuizIncludeSubtree.Peek()
 	if st == nil || courseID == "" || nodeID == "" {
-		a.ErrorMessage.Set("请先选择一个学习节点")
+		a.ErrorMessage.Set(i18n.T("请先选择一个学习节点"))
 		return
 	}
 
 	eng := a.resolveQuizEngine()
 	a.QuizBusy.Set(true)
 	if eng != nil {
-		a.QuizBusyText.Set("正在使用 AI 摘取课本例题与习题…")
+		a.QuizBusyText.Set(i18n.T("正在使用 AI 摘取课本例题与习题…"))
 	} else {
-		a.QuizBusyText.Set("正在使用本地规则引擎摘取课本例题与习题…")
+		a.QuizBusyText.Set(i18n.T("正在使用本地规则引擎摘取课本例题与习题…"))
 	}
 	a.ErrorMessage.Set("")
 
@@ -147,19 +148,19 @@ func (a *App) ExtractExercisesAsync() {
 			a.QuizBusy.Set(false)
 			a.QuizBusyText.Set("")
 			if err != nil {
-				a.ErrorMessage.Set("摘取课本例题/习题失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("摘取课本例题/习题失败：%s", err.Error()))
 				return
 			}
 			a.loadExercisesAsync()
-			modeLabel := "本地正则"
+			modeLabel := i18n.T("本地正则")
 			if res.UsedAI {
-				modeLabel = "AI 精修"
+				modeLabel = i18n.T("AI 精修")
 			}
 			if len(res.Created) == 0 && res.Skipped == 0 {
-				a.StatusMessage.Set("未在当前教材片段中检测到可摘取的例题或习题")
+				a.StatusMessage.Set(i18n.T("未在当前教材片段中检测到可摘取的例题或习题"))
 				return
 			}
-			a.StatusMessage.Set(fmt.Sprintf("%s摘取完成：新增 %d 题，去重跳过 %d 题", modeLabel, len(res.Created), res.Skipped))
+			a.StatusMessage.Set(i18n.Tf("%s摘取完成：新增 %d 题，去重跳过 %d 题", modeLabel, len(res.Created), res.Skipped))
 		})
 	}()
 }
@@ -184,12 +185,12 @@ func (a *App) SubmitQuizBatchModal() {
 	courseID := a.ActiveCourseID.Peek()
 	nodeID := a.ActiveNodeID.Peek()
 	if st == nil || courseID == "" || nodeID == "" {
-		a.QuizBatchError.Set("请先选择一个学习节点")
+		a.QuizBatchError.Set(i18n.T("请先选择一个学习节点"))
 		return
 	}
 	eng := a.resolveQuizEngine()
 	if eng == nil {
-		a.QuizBatchError.Set("当前为离线模式，AI 出题需要配置至少一个本地 CLI 或自定义模型源")
+		a.QuizBatchError.Set(i18n.T("当前为离线模式，AI 出题需要配置至少一个本地 CLI 或自定义模型源"))
 		return
 	}
 
@@ -206,7 +207,7 @@ func (a *App) SubmitQuizBatchModal() {
 	a.QuizBatchError.Set("")
 	a.QuizBatchOpen.Set(false)
 	a.QuizBusy.Set(true)
-	a.QuizBusyText.Set(fmt.Sprintf("正在使用 AI 批量生成 %d 道新题…", req.Count))
+	a.QuizBusyText.Set(i18n.Tf("正在使用 AI 批量生成 %d 道新题…", req.Count))
 	a.ErrorMessage.Set("")
 
 	go func() {
@@ -220,7 +221,7 @@ func (a *App) SubmitQuizBatchModal() {
 				return
 			}
 			a.loadExercisesAsync()
-			a.StatusMessage.Set(fmt.Sprintf("AI 批量出题完成：新增 %d 题（去重跳过 %d 题）", len(res.Created), res.Skipped))
+			a.StatusMessage.Set(i18n.Tf("AI 批量出题完成：新增 %d 题（去重跳过 %d 题）", len(res.Created), res.Skipped))
 		})
 	}()
 }
@@ -236,12 +237,12 @@ func (a *App) GenerateVariantAsync(parentExerciseID string) {
 	}
 	eng := a.resolveQuizEngine()
 	if eng == nil {
-		a.ErrorMessage.Set("当前为离线模式，AI 变式出题需要配置至少一个本地 CLI 或自定义模型源")
+		a.ErrorMessage.Set(i18n.T("当前为离线模式，AI 变式出题需要配置至少一个本地 CLI 或自定义模型源"))
 		return
 	}
 
 	a.QuizBusy.Set(true)
-	a.QuizBusyText.Set("正在基于母题生成相似变式新题…")
+	a.QuizBusyText.Set(i18n.T("正在基于母题生成相似变式新题…"))
 	a.ErrorMessage.Set("")
 
 	go func() {
@@ -255,7 +256,7 @@ func (a *App) GenerateVariantAsync(parentExerciseID string) {
 				return
 			}
 			a.loadExercisesAsync()
-			a.StatusMessage.Set("已生成母题变式新题：" + truncateRunes(variant.StemMD, 24))
+			a.StatusMessage.Set(i18n.Tf("已生成母题变式新题：%s", truncateRunes(variant.StemMD, 24)))
 		})
 	}()
 }
@@ -279,12 +280,12 @@ func (a *App) SubmitQuizManualModal() {
 	courseID := a.ActiveCourseID.Peek()
 	nodeID := a.ActiveNodeID.Peek()
 	if st == nil || courseID == "" || nodeID == "" {
-		a.QuizManualError.Set("请先选择一个学习节点")
+		a.QuizManualError.Set(i18n.T("请先选择一个学习节点"))
 		return
 	}
 	stem := strings.TrimSpace(a.QuizManualStem.Peek())
 	if stem == "" {
-		a.QuizManualError.Set("请输入题干内容")
+		a.QuizManualError.Set(i18n.T("请输入题干内容"))
 		return
 	}
 	qType := a.QuizManualType.Peek()
@@ -296,7 +297,7 @@ func (a *App) SubmitQuizManualModal() {
 			}
 		}
 		if len(opts) < 2 {
-			a.QuizManualError.Set("单选题请至少输入 2 行选项（例如 A. ...）")
+			a.QuizManualError.Set(i18n.T("单选题请至少输入 2 行选项（例如 A. ...）"))
 			return
 		}
 	}
@@ -323,11 +324,11 @@ func (a *App) SubmitQuizManualModal() {
 		_, err := st.CreateExercise(ctx, ex)
 		a.Post(func() {
 			if err != nil {
-				a.ErrorMessage.Set("保存手动题目失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("保存手动题目失败：%s", err.Error()))
 				return
 			}
 			a.loadExercisesAsync()
-			a.StatusMessage.Set("已保存手动录入习题")
+			a.StatusMessage.Set(i18n.T("已保存手动录入习题"))
 		})
 	}()
 }
@@ -341,12 +342,12 @@ func (a *App) SubmitExerciseAnswerAsync(exerciseID, userAnswer string) {
 	}
 	ans := strings.TrimSpace(userAnswer)
 	if ans == "" {
-		a.ErrorMessage.Set("请先输入或选择你的作答内容")
+		a.ErrorMessage.Set(i18n.T("请先输入或选择你的作答内容"))
 		return
 	}
 	eng := a.resolveQuizEngine()
 	a.QuizBusy.Set(true)
-	a.QuizBusyText.Set("正在批改作答…")
+	a.QuizBusyText.Set(i18n.T("正在批改作答…"))
 	a.ErrorMessage.Set("")
 
 	go func() {
@@ -356,7 +357,7 @@ func (a *App) SubmitExerciseAnswerAsync(exerciseID, userAnswer string) {
 			a.QuizBusy.Set(false)
 			a.QuizBusyText.Set("")
 			if err != nil {
-				a.ErrorMessage.Set("批改失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("批改失败：%s", err.Error()))
 				return
 			}
 			// Auto-expand reference analysis after submission.
@@ -365,11 +366,11 @@ func (a *App) SubmitExerciseAnswerAsync(exerciseID, userAnswer string) {
 			a.QuizShowAnalysis.Set(shown)
 			a.loadExercisesAsync()
 			if res.Correct {
-				a.StatusMessage.Set("回答正确！" + exerciseStatusLabel(updated.Status))
+				a.StatusMessage.Set(i18n.Tf("回答正确！%s", exerciseStatusLabel(updated.Status)))
 			} else if res.UsedAI {
-				a.StatusMessage.Set("AI 诊断批改完成，建议查看评语并巩固")
+				a.StatusMessage.Set(i18n.T("AI 诊断批改完成，建议查看评语并巩固"))
 			} else {
-				a.StatusMessage.Set("已保存作答，请对照解析自评或发起分支精讲")
+				a.StatusMessage.Set(i18n.T("已保存作答，请对照解析自评或发起分支精讲"))
 			}
 		})
 	}()
@@ -385,11 +386,11 @@ func (a *App) SetExerciseStatusAsync(exerciseID, status string) {
 		err := st.UpdateExerciseStatus(context.Background(), exerciseID, status)
 		a.Post(func() {
 			if err != nil {
-				a.ErrorMessage.Set("更新习题状态失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("更新习题状态失败：%s", err.Error()))
 				return
 			}
 			a.loadExercisesAsync()
-			a.StatusMessage.Set("习题状态已更新为：" + exerciseStatusLabel(status))
+			a.StatusMessage.Set(i18n.Tf("习题状态已更新为：%s", exerciseStatusLabel(status)))
 		})
 	}()
 }
@@ -404,11 +405,11 @@ func (a *App) DeleteExerciseAsync(exerciseID string) {
 		err := st.DeleteExercise(context.Background(), exerciseID)
 		a.Post(func() {
 			if err != nil {
-				a.ErrorMessage.Set("删除习题失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("删除习题失败：%s", err.Error()))
 				return
 			}
 			a.loadExercisesAsync()
-			a.StatusMessage.Set("已删除该道习题")
+			a.StatusMessage.Set(i18n.T("已删除该道习题"))
 		})
 	}()
 }
@@ -464,7 +465,7 @@ func (a *App) renderRightQuizTab() {
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(8)).Children(func() {
 		// Scope toggle: Current Node vs Subtree.
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-			ui.Button("仅当前节点").Style(
+			ui.Button(i18n.T("仅当前节点")).Style(
 				statusPillBtnStyle,
 				s.When(func() bool { return !a.QuizIncludeSubtree.Get() },
 					s.Background(macSelectionBg),
@@ -473,7 +474,7 @@ func (a *App) renderRightQuizTab() {
 			).OnClick(func() {
 				a.SetQuizIncludeSubtree(false)
 			})
-			ui.Button("含下级小节").Style(
+			ui.Button(i18n.T("含下级小节")).Style(
 				statusPillBtnStyle,
 				s.When(func() bool { return a.QuizIncludeSubtree.Get() },
 					s.Background(macSelectionBg),
@@ -484,25 +485,25 @@ func (a *App) renderRightQuizTab() {
 			})
 			ui.Box().Style(s.Grow(1))
 			ui.Text(func() string {
-				return fmt.Sprintf("共 %d 题", len(a.filteredExercises(a.Exercises.Get())))
+				return i18n.Tf("共 %d 题", len(a.filteredExercises(a.Exercises.Get())))
 			}).Style(s.FontSize(11), s.TextColor(macTextTertiary), s.NoShrink(true))
 		})
 
 		// Primary Quiz actions: Extract textbook, AI Batch Generate, Manual Entry.
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-			ui.Button("摘取教材题").
+			ui.Button(i18n.T("摘取教材题")).
 				Style(compactBtnStyle).
 				Disabled(func() bool { return a.QuizBusy.Get() }).
 				OnClick(func() {
 					a.ExtractExercisesAsync()
 				})
-			ui.Button("AI 批量出题").
+			ui.Button(i18n.T("AI 批量出题")).
 				Style(compactBtnStyle).
 				Disabled(func() bool { return a.QuizBusy.Get() }).
 				OnClick(func() {
 					a.OpenQuizBatchModal()
 				})
-			ui.Button("手动录题").
+			ui.Button(i18n.T("手动录题")).
 				Style(compactBtnStyle).
 				OnClick(func() {
 					a.OpenQuizManualModal()
@@ -516,15 +517,15 @@ func (a *App) renderRightQuizTab() {
 					if v := a.QuizFilterOrigin.Get(); v != "" {
 						return exerciseOriginLabel(v) + " ▾"
 					}
-					return "全部来源 ▾"
+					return i18n.T("全部来源 ▾")
 				}).Style(statusPillBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
 					cur := a.QuizFilterOrigin.Get()
 					for _, opt := range [][2]string{
-						{"", "全部来源"},
-						{"textbook_example", "课本例题"},
-						{"textbook_exercise", "课本习题"},
-						{"ai_generated", "AI 变式/新题"},
-						{"manual", "手动录入"},
+						{"", i18n.T("全部来源")},
+						{"textbook_example", i18n.T("课本例题")},
+						{"textbook_exercise", i18n.T("课本习题")},
+						{"ai_generated", i18n.T("AI 变式/新题")},
+						{"manual", i18n.T("手动录入")},
 					} {
 						val, lbl := opt[0], opt[1]
 						m.Item(lbl).Checked(cur == val).OnClick(func() { a.QuizFilterOrigin.Set(val) })
@@ -535,14 +536,14 @@ func (a *App) renderRightQuizTab() {
 					if v := a.QuizFilterType.Get(); v != "" {
 						return exerciseTypeLabel(v) + " ▾"
 					}
-					return "全部题型 ▾"
+					return i18n.T("全部题型 ▾")
 				}).Style(statusPillBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
 					cur := a.QuizFilterType.Get()
 					for _, opt := range [][2]string{
-						{"", "全部题型"},
-						{"single_choice", "单选题"},
-						{"fill_blank", "填空题"},
-						{"derivation", "推导简答题"},
+						{"", i18n.T("全部题型")},
+						{"single_choice", i18n.T("单选题")},
+						{"fill_blank", i18n.T("填空题")},
+						{"derivation", i18n.T("推导简答题")},
 					} {
 						val, lbl := opt[0], opt[1]
 						m.Item(lbl).Checked(cur == val).OnClick(func() { a.QuizFilterType.Set(val) })
@@ -553,15 +554,15 @@ func (a *App) renderRightQuizTab() {
 					if v := a.QuizFilterStatus.Get(); v != "" {
 						return exerciseStatusLabel(v) + " ▾"
 					}
-					return "全部状态 ▾"
+					return i18n.T("全部状态 ▾")
 				}).Style(statusPillBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
 					cur := a.QuizFilterStatus.Get()
 					for _, opt := range [][2]string{
-						{"", "全部状态"},
-						{"unanswered", "未作答"},
-						{"correct", "已答对"},
-						{"review", "需巩固"},
-						{"mastered", "已掌握"},
+						{"", i18n.T("全部状态")},
+						{"unanswered", i18n.T("未作答")},
+						{"correct", i18n.T("已答对")},
+						{"review", i18n.T("需巩固")},
+						{"mastered", i18n.T("已掌握")},
 					} {
 						val, lbl := opt[0], opt[1]
 						m.Item(lbl).Checked(cur == val).OnClick(func() { a.QuizFilterStatus.Set(val) })
@@ -578,7 +579,7 @@ func (a *App) renderRightQuizTab() {
 					if t := a.QuizBusyText.Get(); t != "" {
 						return t
 					}
-					return "正在处理习题任务…"
+					return i18n.T("正在处理习题任务…")
 				}).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(macAccent))
 			})
 		})
@@ -603,8 +604,8 @@ func (a *App) renderRightQuizTab() {
 				items := a.filteredExercises(a.Exercises.Peek())
 				if len(items) == 0 {
 					ui.Column().Style(s.Width(s.Fill), s.PaddingY(24), s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.Text("当前范围暂无习题").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
-						ui.Text("点击上方「摘取教材题」、「AI 批量出题」或「手动录题」开始精练。").
+						ui.Text(i18n.T("当前范围暂无习题")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
+						ui.Text(i18n.T("点击上方「摘取教材题」、「AI 批量出题」或「手动录题」开始精练。")).
 							Style(s.FontSize(11), s.TextColor(macTextSecondary))
 					})
 					return
@@ -639,7 +640,7 @@ func (a *App) renderExerciseCard(num int, item model.Exercise) {
 			ui.Text(exerciseTypeLabel(ex.QType)).Style(quizBadgeStyle)
 			ui.Text(exerciseDifficultyLabel(ex.Difficulty)).Style(quizBadgeStyle)
 			if ex.ParentExerciseID != "" {
-				ui.Text("变式").Style(quizBadgeStyle, s.TextColor(macAccent), s.Background(macSelectionBg))
+				ui.Text(i18n.T("变式")).Style(quizBadgeStyle, s.TextColor(macAccent), s.Background(macSelectionBg))
 			}
 			ui.Box().Style(s.Grow(1))
 			ui.Text(exerciseStatusLabel(ex.Status)).Style(
@@ -674,30 +675,30 @@ func (a *App) renderExerciseCard(num int, item model.Exercise) {
 				}
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				primaryButton("提交判分").
+				primaryButton(i18n.T("提交判分")).
 					Disabled(func() bool { return strings.TrimSpace(draftSig.Get()) == "" || a.QuizBusy.Get() }).
 					OnClick(func() {
 						a.SubmitExerciseAnswerAsync(ex.ID, draftSig.Peek())
 					})
 				ui.Button(func() string {
 					if a.QuizShowAnalysis.Get()[ex.ID] {
-						return "收起解析"
+						return i18n.T("收起解析")
 					}
-					return "查看解析"
+					return i18n.T("查看解析")
 				}).Style(compactBtnStyle).OnClick(func() {
 					a.toggleQuizAnalysis(ex.ID)
 				})
 			})
 		} else {
 			ui.TextInput(draftSig).
-				Placeholder("输入你的作答或推导要点…").
+				Placeholder(i18n.T("输入你的作答或推导要点…")).
 				OnSubmit(func() {
 					a.setQuizDraftAnswer(ex.ID, draftSig.Peek())
 					a.SubmitExerciseAnswerAsync(ex.ID, draftSig.Peek())
 				}).
 				Style(s.Width(s.Fill))
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				primaryButton("提交批改").
+				primaryButton(i18n.T("提交批改")).
 					Disabled(func() bool { return strings.TrimSpace(draftSig.Get()) == "" || a.QuizBusy.Get() }).
 					OnClick(func() {
 						a.setQuizDraftAnswer(ex.ID, draftSig.Peek())
@@ -705,9 +706,9 @@ func (a *App) renderExerciseCard(num int, item model.Exercise) {
 					})
 				ui.Button(func() string {
 					if a.QuizShowAnalysis.Get()[ex.ID] {
-						return "收起解析"
+						return i18n.T("收起解析")
 					}
-					return "查看解析"
+					return i18n.T("查看解析")
 				}).Style(compactBtnStyle).OnClick(func() {
 					a.toggleQuizAnalysis(ex.ID)
 				})
@@ -717,7 +718,7 @@ func (a *App) renderExerciseCard(num int, item model.Exercise) {
 		// Grading / diagnostic feedback box.
 		if strings.TrimSpace(ex.AIFeedbackMD) != "" {
 			ui.Column().Style(quizFeedbackBoxStyle).Children(func() {
-				ui.Text("批改反馈").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
+				ui.Text(i18n.T("批改反馈")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
 				markdown.View(ex.AIFeedbackMD, &a.mdOpts)
 			})
 		}
@@ -726,15 +727,15 @@ func (a *App) renderExerciseCard(num int, item model.Exercise) {
 		ui.Show(func() bool { return a.QuizShowAnalysis.Get()[ex.ID] }, func() {
 			ui.Column().Style(quizFeedbackBoxStyle, s.BorderColor(macSeparator)).Children(func() {
 				if strings.TrimSpace(ex.AnswerMD) != "" {
-					ui.Text("标准答案").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
+					ui.Text(i18n.T("标准答案")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
 					markdown.View(ex.AnswerMD, &a.mdOpts)
 				}
 				if strings.TrimSpace(ex.AnalysisMD) != "" {
-					ui.Text("参考解析").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
+					ui.Text(i18n.T("参考解析")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
 					markdown.View(ex.AnalysisMD, &a.mdOpts)
 				}
 				if strings.TrimSpace(ex.AnswerMD) == "" && strings.TrimSpace(ex.AnalysisMD) == "" {
-					ui.Text("该题暂无参考答案或解析，可点击下方「分支精讲」让 AI 导师推导。").
+					ui.Text(i18n.T("该题暂无参考答案或解析，可点击下方「分支精讲」让 AI 导师推导。")).
 						Style(s.FontSize(11), s.TextColor(macTextTertiary))
 				}
 			})
@@ -742,7 +743,7 @@ func (a *App) renderExerciseCard(num int, item model.Exercise) {
 
 		// Footer actions: Status switcher, Variant Generate, 分支精讲, Delete.
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-			ui.Button("标记状态 ▾").Style(statusPillBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
+			ui.Button(i18n.T("标记状态 ▾")).Style(statusPillBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
 				for _, stVal := range []string{"unanswered", "correct", "review", "mastered"} {
 					target := stVal
 					m.Item(exerciseStatusLabel(target)).
@@ -752,19 +753,19 @@ func (a *App) renderExerciseCard(num int, item model.Exercise) {
 						})
 				}
 			})
-			ui.Button("变式出题").
+			ui.Button(i18n.T("变式出题")).
 				Style(statusPillBtnStyle).
 				Disabled(func() bool { return a.QuizBusy.Get() }).
 				OnClick(func() {
 					a.GenerateVariantAsync(ex.ID)
 				})
-			ui.Button("分支精讲").
+			ui.Button(i18n.T("分支精讲")).
 				Style(statusPillBtnStyle, s.TextColor(macAccent)).
 				OnClick(func() {
 					a.StartForkFromExercise(ex)
 				})
 			ui.Box().Style(s.Grow(1))
-			ui.Button("删除").Style(dangerCompactBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("删除")).Style(dangerCompactBtnStyle).OnClick(func() {
 				a.DeleteExerciseAsync(ex.ID)
 			})
 		})
@@ -776,19 +777,19 @@ func (a *App) renderQuizBatchModal() {
 		panel.Style(modalPanelStyle, s.Width(480))
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("AI 批量出题").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
-			ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+			ui.Text(i18n.T("AI 批量出题")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
+			ui.Button(i18n.T("关闭")).Style(compactBtnStyle).OnClick(func() {
 				a.QuizBatchOpen.Set(false)
 			})
 		})
 
 		// Count selector (1-6).
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("出题数量（1–6 题）").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("出题数量（1–6 题）")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				for n := 1; n <= 6; n++ {
 					countVal := n
-					ui.Button(fmt.Sprintf("%d 题", countVal)).Style(
+					ui.Button(i18n.Tf("%d 题", countVal)).Style(
 						statusPillBtnStyle,
 						s.When(func() bool { return a.QuizBatchCount.Get() == countVal },
 							s.Background(macSelectionBg),
@@ -801,17 +802,17 @@ func (a *App) renderQuizBatchModal() {
 			})
 		})
 
-		ui.Checkbox(a.QuizBatchSubtree, "包含全部下级小节讲义与母题")
+		ui.Checkbox(a.QuizBatchSubtree, i18n.T("包含全部下级小节讲义与母题"))
 
 		// Question type preference.
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("题型偏好").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("题型偏好")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				for _, opt := range [][2]string{
-					{"mixed", "混合"},
-					{"single_choice", "单选题"},
-					{"fill_blank", "填空题"},
-					{"derivation", "推导简答题"},
+					{"mixed", i18n.T("混合")},
+					{"single_choice", i18n.T("单选题")},
+					{"fill_blank", i18n.T("填空题")},
+					{"derivation", i18n.T("推导简答题")},
 				} {
 					val, lbl := opt[0], opt[1]
 					ui.Button(lbl).Style(
@@ -829,12 +830,12 @@ func (a *App) renderQuizBatchModal() {
 
 		// Difficulty selector.
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("难度梯度").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("难度梯度")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				for _, opt := range [][2]string{
-					{"basic", "基础"},
-					{"medium", "中等"},
-					{"advanced", "进阶"},
+					{"basic", i18n.T("基础")},
+					{"medium", i18n.T("中等")},
+					{"advanced", i18n.T("进阶")},
 				} {
 					val, lbl := opt[0], opt[1]
 					ui.Button(lbl).Style(
@@ -851,9 +852,9 @@ func (a *App) renderQuizBatchModal() {
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("补充出题重点（可选）").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("补充出题重点（可选）")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
 			ui.TextInput(a.QuizBatchFocus).
-				Placeholder("例如：侧重矩阵维度推导与边界条件分析").
+				Placeholder(i18n.T("例如：侧重矩阵维度推导与边界条件分析")).
 				Style(s.Width(s.Fill))
 		})
 
@@ -862,8 +863,8 @@ func (a *App) renderQuizBatchModal() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.PaddingTop(4)).Children(func() {
-			ui.Button("取消").Style(btnSecondaryStyle).OnClick(func() { a.QuizBatchOpen.Set(false) })
-			primaryButton("开始生成").OnClick(func() { a.SubmitQuizBatchModal() })
+			ui.Button(i18n.T("取消")).Style(btnSecondaryStyle).OnClick(func() { a.QuizBatchOpen.Set(false) })
+			primaryButton(i18n.T("开始生成")).OnClick(func() { a.SubmitQuizBatchModal() })
 		})
 	})
 }
@@ -873,17 +874,17 @@ func (a *App) renderQuizManualModal() {
 		panel.Style(modalPanelStyle, s.Width(520))
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("手动录入习题").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
-			ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+			ui.Text(i18n.T("手动录入习题")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
+			ui.Button(i18n.T("关闭")).Style(compactBtnStyle).OnClick(func() {
 				a.QuizManualOpen.Set(false)
 			})
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			for _, opt := range [][2]string{
-				{"single_choice", "单选题"},
-				{"fill_blank", "填空题"},
-				{"derivation", "推导简答题"},
+				{"single_choice", i18n.T("单选题")},
+				{"fill_blank", i18n.T("填空题")},
+				{"derivation", i18n.T("推导简答题")},
 			} {
 				val, lbl := opt[0], opt[1]
 				ui.Button(lbl).Style(
@@ -896,9 +897,9 @@ func (a *App) renderQuizManualModal() {
 			}
 			ui.Box().Style(s.Grow(1))
 			for _, opt := range [][2]string{
-				{"basic", "基础"},
-				{"medium", "中等"},
-				{"advanced", "进阶"},
+				{"basic", i18n.T("基础")},
+				{"medium", i18n.T("中等")},
+				{"advanced", i18n.T("进阶")},
 			} {
 				val, lbl := opt[0], opt[1]
 				ui.Button(lbl).Style(
@@ -912,25 +913,25 @@ func (a *App) renderQuizManualModal() {
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text("题干（支持 Markdown 与 LaTeX）").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
-			ui.TextInput(a.QuizManualStem).Placeholder("输入完整题干…").Style(s.Width(s.Fill))
+			ui.Text(i18n.T("题干（支持 Markdown 与 LaTeX）")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.TextInput(a.QuizManualStem).Placeholder(i18n.T("输入完整题干…")).Style(s.Width(s.Fill))
 		})
 
 		ui.Show(func() bool { return a.QuizManualType.Get() == "single_choice" }, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text("选项（每行一个，如 A. 选项1）").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+				ui.Text(i18n.T("选项（每行一个，如 A. 选项1）")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
 				ui.TextArea(a.QuizManualOptions).Placeholder("A. ...\nB. ...\nC. ...\nD. ...").Style(s.Width(s.Fill), s.Height(84))
 			})
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text("标准答案").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
-			ui.TextInput(a.QuizManualAnswer).Placeholder("单选填选项字母（如 C），填空/推导填标准答案").Style(s.Width(s.Fill))
+			ui.Text(i18n.T("标准答案")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.TextInput(a.QuizManualAnswer).Placeholder(i18n.T("单选填选项字母（如 C），填空/推导填标准答案")).Style(s.Width(s.Fill))
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text("参考解析（可选）").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
-			ui.TextArea(a.QuizManualAnalysis).Placeholder("输入分步参考解析…").Style(s.Width(s.Fill), s.Height(72))
+			ui.Text(i18n.T("参考解析（可选）")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.TextArea(a.QuizManualAnalysis).Placeholder(i18n.T("输入分步参考解析…")).Style(s.Width(s.Fill), s.Height(72))
 		})
 
 		ui.Show(func() bool { return a.QuizManualError.Get() != "" }, func() {
@@ -938,8 +939,8 @@ func (a *App) renderQuizManualModal() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.PaddingTop(4)).Children(func() {
-			ui.Button("取消").Style(btnSecondaryStyle).OnClick(func() { a.QuizManualOpen.Set(false) })
-			primaryButton("保存习题").OnClick(func() { a.SubmitQuizManualModal() })
+			ui.Button(i18n.T("取消")).Style(btnSecondaryStyle).OnClick(func() { a.QuizManualOpen.Set(false) })
+			primaryButton(i18n.T("保存习题")).OnClick(func() { a.SubmitQuizManualModal() })
 		})
 	})
 }
@@ -947,52 +948,52 @@ func (a *App) renderQuizManualModal() {
 func exerciseOriginLabel(origin string) string {
 	switch origin {
 	case "textbook_example":
-		return "课本例题"
+		return i18n.T("课本例题")
 	case "textbook_exercise":
-		return "课本习题"
+		return i18n.T("课本习题")
 	case "ai_generated":
-		return "AI 出题"
+		return i18n.T("AI 出题")
 	case "manual":
-		return "手动录入"
+		return i18n.T("手动录入")
 	default:
-		return "习题"
+		return i18n.T("习题")
 	}
 }
 
 func exerciseTypeLabel(qType string) string {
 	switch qType {
 	case "single_choice":
-		return "单选"
+		return i18n.T("单选")
 	case "fill_blank":
-		return "填空"
+		return i18n.T("填空")
 	case "derivation":
-		return "推导"
+		return i18n.T("推导")
 	default:
-		return "习题"
+		return i18n.T("习题")
 	}
 }
 
 func exerciseDifficultyLabel(diff string) string {
 	switch diff {
 	case "basic":
-		return "基础"
+		return i18n.T("基础")
 	case "advanced":
-		return "进阶"
+		return i18n.T("进阶")
 	default:
-		return "中等"
+		return i18n.T("中等")
 	}
 }
 
 func exerciseStatusLabel(status string) string {
 	switch status {
 	case "correct":
-		return "已答对"
+		return i18n.T("已答对")
 	case "review":
-		return "需巩固"
+		return i18n.T("需巩固")
 	case "mastered":
-		return "已掌握"
+		return i18n.T("已掌握")
 	default:
-		return "未作答"
+		return i18n.T("未作答")
 	}
 }
 

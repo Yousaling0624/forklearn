@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
 	"forklearn/internal/store"
@@ -88,11 +89,11 @@ func (p *Planner) PlanCourseOutline(ctx context.Context, courseID string) (*Plan
 	sourcePath := filepath.Join(materialsDir, "source.md")
 	rawBytes, err := os.ReadFile(sourcePath)
 	if err != nil {
-		return nil, fmt.Errorf("未找到课程教材源文件 materials/source.md：%w", err)
+		return nil, fmt.Errorf("%s%w", i18n.T("未找到课程教材源文件 materials/source.md："), err)
 	}
 	sourceMD := normalizeLineEndings(string(rawBytes))
 	if strings.TrimSpace(sourceMD) == "" {
-		return nil, errors.New("课程教材 materials/source.md 为空，无法规划大纲")
+		return nil, errors.New(i18n.T("课程教材 materials/source.md 为空，无法规划大纲"))
 	}
 	if IsBinaryOrCorruptText(sourceMD) {
 		return nil, ErrBinarySourceData
@@ -109,9 +110,9 @@ func (p *Planner) PlanCourseOutline(ctx context.Context, courseID string) (*Plan
 			req := ai.StructuredRequest{
 				CourseID:     course.ID,
 				MaterialsDir: materialsDir,
-				SystemPrompt: outlineSystemPrompt,
+				SystemPrompt: outlineSystemPromptText(),
 				Prompt:       buildOutlinePrompt(course.Title, totalLines, skeleton),
-				SchemaHint:   outlineSchemaHint,
+				SchemaHint:   i18n.T(outlineSchemaHint),
 			}
 			rawJSON, genErr := eng.GenerateStructured(ctx, req)
 			if genErr == nil {
@@ -159,12 +160,14 @@ func (p *Planner) PlanCourseOutline(ctx context.Context, courseID string) (*Plan
 	}, nil
 }
 
-const outlineSystemPrompt = `你是 ForkLearn 课程大纲规划专家。
+func outlineSystemPromptText() string {
+	return i18n.T(`你是 ForkLearn 课程大纲规划专家。
 请根据提供的教材目录骨架（含 1-based 起止行号与各段首尾摘要），输出严格合法的 JSON 课程大纲。
 要求：
 1. 拆解为 课程总纲(summary + objectives) -> 章(chapters) -> 节(sections)；若某章内容较短未拆出小节，sections 可为空数组 []（将作为叶章节直接精编讲义）。
 2. 每章和每节必须准确绑定 source.md 的 1-based start_line 与 end_line（不能超出总行数），并给出简明 summary 和 1-3 条可衡量的学习目标 objectives。
-3. 严禁输出任何 JSON 之外的解释性文字。`
+3. 严禁输出任何 JSON 之外的解释性文字。`)
+}
 
 const outlineSchemaHint = `{
   "course_title": "课程标题",
@@ -192,20 +195,20 @@ const outlineSchemaHint = `{
 
 func buildOutlinePrompt(courseTitle string, totalLines int, skeleton []SkeletonHeading) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "课程名称：%s\n", courseTitle)
-	fmt.Fprintf(&b, "source.md 总行数：%d\n\n", totalLines)
-	b.WriteString("## 教材目录骨架与段落首尾摘要\n")
+	b.WriteString(i18n.Tf("课程名称：%s\n", courseTitle))
+	b.WriteString(i18n.Tf("source.md 总行数：%d\n\n", totalLines))
+	b.WriteString(i18n.T("## 教材目录骨架与段落首尾摘要\n"))
 	for _, h := range skeleton {
 		prefix := strings.Repeat("#", clampInt(h.Level, 1, 3))
 		fmt.Fprintf(&b, "- %s %s [L%d-L%d]\n", prefix, h.Title, h.StartLine, h.EndLine)
 		if h.HeadText != "" {
-			fmt.Fprintf(&b, "  段首：%s\n", h.HeadText)
+			b.WriteString(i18n.Tf("  段首：%s\n", h.HeadText))
 		}
 		if h.TailText != "" {
-			fmt.Fprintf(&b, "  段尾：%s\n", h.TailText)
+			b.WriteString(i18n.Tf("  段尾：%s\n", h.TailText))
 		}
 	}
-	b.WriteString("\n请返回符合 Schema 的严格 JSON。")
+	b.WriteString(i18n.T("\n请返回符合 Schema 的严格 JSON。"))
 	return b.String()
 }
 
@@ -244,8 +247,8 @@ func extractJSONBlock(raw string) string {
 func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, totalLines int) PlannedOutline {
 	out := PlannedOutline{
 		CourseTitle: courseTitle,
-		Summary:     fmt.Sprintf("基于教材原文自动梳理的 %s 学习大纲。", courseTitle),
-		Objectives:  []string{"掌握本课程的核心概念与知识脉络", "能够独立完成各章节关键推导与应用"},
+		Summary:     i18n.Tf("基于教材原文自动梳理的 %s 学习大纲。", courseTitle),
+		Objectives:  []string{i18n.T("掌握本课程的核心概念与知识脉络"), i18n.T("能够独立完成各章节关键推导与应用")},
 	}
 
 	var current *PlannedChapter
@@ -265,7 +268,7 @@ func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, t
 			ch := PlannedChapter{
 				Title:      h.Title,
 				Summary:    h.HeadText,
-				Objectives: []string{"理解「" + h.Title + "」的核心原理与要点"},
+				Objectives: []string{i18n.Tf("理解「%s」的核心原理与要点", h.Title)},
 				StartLine:  h.StartLine,
 				EndLine:    h.EndLine,
 			}
@@ -291,7 +294,7 @@ func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, t
 		sec := PlannedSection{
 			Title:      h.Title,
 			Summary:    h.HeadText,
-			Objectives: []string{"掌握「" + h.Title + "」的关键概念与方法"},
+			Objectives: []string{i18n.Tf("掌握「%s」的关键概念与方法", h.Title)},
 			StartLine:  h.StartLine,
 			EndLine:    h.EndLine,
 		}
@@ -413,13 +416,13 @@ func normalizePlannedOutline(out *PlannedOutline, fallbackTitle string, totalLin
 		out.CourseTitle = fallbackTitle
 	}
 	if strings.TrimSpace(out.Summary) == "" {
-		out.Summary = fmt.Sprintf("《%s》课程总纲，共 %d 章。", out.CourseTitle, len(out.Chapters))
+		out.Summary = i18n.Tf("《%s》课程总纲，共 %d 章。", out.CourseTitle, len(out.Chapters))
 	}
 
 	for ci := range out.Chapters {
 		ch := &out.Chapters[ci]
 		if strings.TrimSpace(ch.Title) == "" {
-			ch.Title = fmt.Sprintf("第 %d 章", ci+1)
+			ch.Title = i18n.Tf("第 %d 章", ci+1)
 		}
 		if ch.StartLine <= 0 {
 			ch.StartLine = 1
@@ -433,7 +436,7 @@ func normalizePlannedOutline(out *PlannedOutline, fallbackTitle string, totalLin
 		for si := range ch.Sections {
 			sec := &ch.Sections[si]
 			if strings.TrimSpace(sec.Title) == "" {
-				sec.Title = fmt.Sprintf("%d.%d 小节", ci+1, si+1)
+				sec.Title = i18n.Tf("%d.%d 小节", ci+1, si+1)
 			}
 			if sec.StartLine <= 0 {
 				sec.StartLine = ch.StartLine
@@ -459,7 +462,7 @@ func materializePlannedNodes(courseID string, planned PlannedOutline, sourceMD s
 	var rootMD strings.Builder
 	fmt.Fprintf(&rootMD, "# %s\n\n%s\n", planned.CourseTitle, planned.Summary)
 	if len(planned.Objectives) > 0 {
-		rootMD.WriteString("\n## 学习目标\n")
+		rootMD.WriteString(i18n.T("\n## 学习目标\n"))
 		for _, o := range planned.Objectives {
 			fmt.Fprintf(&rootMD, "- %s\n", o)
 		}

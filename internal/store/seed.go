@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +14,11 @@ import (
 	"time"
 
 	"forklearn/resources/seed"
+)
+
+const (
+	builtinSeedSettingKey   = "builtin_seed_v1"
+	builtinSeedSettingValue = `{"version":1}`
 )
 
 type seedBundle struct {
@@ -95,14 +102,31 @@ type outlineEntry struct {
 }
 
 // EnsureBuiltinSeed populates the built-in onboarding course《Transformer 与注意力机制精读》
-// when the database has zero courses, and materializes its read-only materials/ files on disk.
-// Returns (true, nil) if the seed was imported, or (false, nil) if courses already existed.
+// once in a fresh database, and materializes its read-only materials/ files on disk.
+// A persisted setting records that seed handling has completed, so deleting all courses
+// later does not cause the seed to be imported again.
 func (s *Store) EnsureBuiltinSeed(ctx context.Context) (bool, error) {
+	s.seedMu.Lock()
+	defer s.seedMu.Unlock()
+
+	recorded, err := s.builtinSeedRecorded(ctx)
+	if err != nil {
+		return false, err
+	}
+	if recorded {
+		return false, nil
+	}
+
 	var count int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM courses`).Scan(&count); err != nil {
 		return false, fmt.Errorf("count courses: %w", err)
 	}
 	if count > 0 {
+		// Existing installations predate the marker. Record completion without
+		// unexpectedly injecting the seed into a populated database.
+		if err := s.SetSetting(ctx, builtinSeedSettingKey, builtinSeedSettingValue); err != nil {
+			return false, err
+		}
 		return false, nil
 	}
 
@@ -127,6 +151,31 @@ func (s *Store) EnsureBuiltinSeed(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("begin seed tx: %w", err)
 	}
+	defer func() { _ = tx.Rollback() }()
+
+	var marker string
+	switch err := tx.QueryRowContext(ctx, `SELECT value_json FROM app_settings WHERE key = ?`, builtinSeedSettingKey).Scan(&marker); {
+	case err == nil:
+		return false, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, fmt.Errorf("check seed marker: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM courses`).Scan(&count); err != nil {
+		return false, fmt.Errorf("recheck courses before seed: %w", err)
+	}
+	if count > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO app_settings(key, value_json)
+			VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+		`, builtinSeedSettingKey, builtinSeedSettingValue); err != nil {
+			return false, fmt.Errorf("record existing seed state: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return false, fmt.Errorf("commit existing seed state: %w", err)
+		}
+		return false, nil
+	}
 
 	seedFlag := 0
 	if bundle.Course.IsBuiltinSeed {
@@ -136,7 +185,6 @@ func (s *Store) EnsureBuiltinSeed(ctx context.Context) (bool, error) {
 		INSERT INTO courses(id, title, description, dir_name, outline_status, is_builtin_seed, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`, bundle.Course.ID, bundle.Course.Title, bundle.Course.Description, bundle.Course.DirName, bundle.Course.OutlineStatus, seedFlag, now, now); err != nil {
-		_ = tx.Rollback()
 		return false, fmt.Errorf("insert seed course: %w", err)
 	}
 
@@ -171,7 +219,6 @@ func (s *Store) EnsureBuiltinSeed(ctx context.Context) (bool, error) {
 			originType, n.OriginRefID, n.QuoteText, anchorJSON,
 			now+int64(i), now+int64(i),
 		); err != nil {
-			_ = tx.Rollback()
 			return false, fmt.Errorf("insert seed node %s: %w", n.ID, err)
 		}
 	}
@@ -181,7 +228,6 @@ func (s *Store) EnsureBuiltinSeed(ctx context.Context) (bool, error) {
 			INSERT INTO messages(id, node_id, role, content_md, engine_used, pi_entry_id, is_offline_fallback, created_at)
 			VALUES (?, ?, ?, ?, ?, '', 0, ?)
 		`, m.ID, m.NodeID, m.Role, m.ContentMD, m.EngineUsed, now+int64(i)); err != nil {
-			_ = tx.Rollback()
 			return false, fmt.Errorf("insert seed message %s: %w", m.ID, err)
 		}
 	}
@@ -191,7 +237,6 @@ func (s *Store) EnsureBuiltinSeed(ctx context.Context) (bool, error) {
 			INSERT INTO quick_asks(id, course_id, node_id, target_type, target_id, quote_text, prefix_text, suffix_text, occurrence, question, answer_md, engine_used, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, qa.ID, bundle.Course.ID, qa.NodeID, qa.TargetType, qa.TargetID, qa.QuoteText, qa.PrefixText, qa.SuffixText, qa.Occurrence, qa.Question, qa.AnswerMD, qa.EngineUsed, now+int64(i)); err != nil {
-			_ = tx.Rollback()
 			return false, fmt.Errorf("insert seed quick_ask %s: %w", qa.ID, err)
 		}
 	}
@@ -209,15 +254,33 @@ func (s *Store) EnsureBuiltinSeed(ctx context.Context) (bool, error) {
 				stem_md, options_json, answer_md, analysis_md, user_answer, ai_feedback_md, status, dedup_hash, created_at, updated_at
 			) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?)
 		`, ex.ID, bundle.Course.ID, ex.NodeID, ex.Origin, ex.QType, ex.Difficulty, ex.StemMD, opts, ex.AnswerMD, ex.AnalysisMD, ex.Status, dedup, now+int64(i), now+int64(i)); err != nil {
-			_ = tx.Rollback()
 			return false, fmt.Errorf("insert seed exercise %s: %w", ex.ID, err)
 		}
 	}
 
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO app_settings(key, value_json)
+		VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+	`, builtinSeedSettingKey, builtinSeedSettingValue); err != nil {
+		return false, fmt.Errorf("record seed completion: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit seed tx: %w", err)
 	}
 	return true, nil
+}
+
+func (s *Store) builtinSeedRecorded(ctx context.Context) (bool, error) {
+	var value string
+	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM app_settings WHERE key = ?`, builtinSeedSettingKey).Scan(&value)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return false, fmt.Errorf("check seed marker: %w", err)
 }
 
 func materializeSeedMaterials(courseDir string, bundle seedBundle) (map[string][2]int, error) {

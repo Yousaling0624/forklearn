@@ -1,9 +1,8 @@
 package uiapp
 
 import (
-	"fmt"
-
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -66,14 +65,14 @@ func (a *App) renderTopBar() {
 		ui.Button(func() string {
 			c := a.ActiveCourse.Get()
 			if c.ID == "" {
-				return "暂无课程 ▾"
+				return i18n.T("暂无课程 ▾")
 			}
 			return c.Title + " ▾"
-		}).Label("切换课程").Style(courseMenuBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
+		}).Label(i18n.T("切换课程")).Style(courseMenuBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
 			courses := a.Courses.Get()
 			activeID := a.ActiveCourseID.Get()
 			if len(courses) == 0 {
-				m.Item("暂无课程").Disabled(true)
+				m.Item(i18n.T("暂无课程")).Disabled(true)
 			} else {
 				for _, course := range courses {
 					c := course
@@ -86,23 +85,23 @@ func (a *App) renderTopBar() {
 			}
 			m.Separator()
 			failedCnt := countFailedCourseNodes(a.Nodes.Get())
-			m.Item(fmt.Sprintf("一键重解析失败文件 (%d)", failedCnt)).
+			m.Item(i18n.Tf("一键重解析失败文件 (%d)", failedCnt)).
 				Disabled(activeID == "" || a.ImportBusy.Get() || failedCnt == 0).
 				OnClick(func() {
 					a.RescanActiveCourseRawFiles(true)
 				})
-			m.Item("重新扫描全部课程资料").
+			m.Item(i18n.T("重新扫描全部课程资料")).
 				Disabled(activeID == "" || a.ImportBusy.Get()).
 				OnClick(func() {
 					a.RescanActiveCourseRawFiles(false)
 				})
-			m.Item("导入资料…").OnClick(func() {
+			m.Item(i18n.T("导入资料…")).OnClick(func() {
 				a.OpenImportModal()
 			})
-			m.Item("新建课程…").OnClick(func() {
+			m.Item(i18n.T("新建课程…")).OnClick(func() {
 				a.OpenNewCourseModal()
 			})
-			m.Item("删除当前课程…").
+			m.Item(i18n.T("删除当前课程…")).
 				Danger().
 				Disabled(activeID == "").
 				OnClick(func() {
@@ -110,36 +109,36 @@ func (a *App) renderTopBar() {
 				})
 		})
 
-		ui.Button("+ 新建").Label("新建课程").Style(ghostBtnStyle).OnClick(func() {
+		ui.Button(i18n.T("+ 新建")).Label(i18n.T("新建课程")).Style(ghostBtnStyle).OnClick(func() {
 			a.OpenNewCourseModal()
 		})
 
-		ui.Button("导入资料").Style(ghostBtnStyle).OnClick(func() {
+		ui.Button(i18n.T("导入资料")).Style(ghostBtnStyle).OnClick(func() {
 			a.OpenImportModal()
 		})
 
 		ui.Box().Style(s.Grow(1))
 
 		// Center: View mode segmented switch (Tree Topology / Immersive Split Study).
-		ui.Segmented(a.ViewMode, "学习树拓扑", "沉浸分屏研读").Label("视图模式")
+		ui.Segmented(a.ViewMode, i18n.T("学习树拓扑"), i18n.T("沉浸分屏研读")).Label(i18n.T("视图模式"))
 
 		ui.Box().Style(s.Grow(1))
 
 		// Right: Spotlight search pill, AI engine pill, Settings.
-		searchLabel := fmt.Sprintf("搜索  %s", ui.ShortcutText(ui.Cmd, ui.KeyK))
-		ui.Button(searchLabel).Label("全局搜索").Style(searchTriggerBtnStyle).OnClick(func() {
+		searchLabel := i18n.Tf("搜索  %s", ui.ShortcutText(ui.Cmd, ui.KeyK))
+		ui.Button(searchLabel).Label(i18n.T("全局搜索")).Style(searchTriggerBtnStyle).OnClick(func() {
 			a.OpenSearch()
 		})
 
 		ui.Button(func() string {
 			lbl := a.ActiveEngineLabel.Get()
 			if lbl == "" {
-				lbl = "离线检索模式"
+				lbl = i18n.T("离线检索模式")
 			}
 			return "● " + lbl + " ▾"
-		}).Label("切换 AI 引擎").Style(engineMenuBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
+		}).Label(i18n.T("切换 AI 引擎")).Style(engineMenuBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
 			sel := a.ActiveEngineSel.Get()
-			m.Item("自动选择最佳引擎").
+			m.Item(i18n.T("自动选择最佳引擎")).
 				Checked(sel.Kind == ai.SelectionAuto || sel.Kind == "").
 				OnClick(func() {
 					a.SelectActiveEngine(ai.EngineSelection{Kind: ai.SelectionAuto})
@@ -169,7 +168,7 @@ func (a *App) renderTopBar() {
 					p := prov
 					models := ai.ParseProviderModels(p.ModelsJSON)
 					if len(models) == 0 {
-						m.Item(p.Name + "（无模型）").Disabled(true)
+						m.Item(i18n.Tf("%s（无模型）", p.Name)).Disabled(true)
 						continue
 					}
 					for _, mod := range models {
@@ -188,24 +187,24 @@ func (a *App) renderTopBar() {
 			}
 
 			m.Separator()
-			m.Item("仅用离线检索（不调用 AI）").
+			m.Item(i18n.T("仅用离线检索（不调用 AI）")).
 				Checked(sel.Kind == ai.SelectionOffline).
 				OnClick(func() {
 					a.SelectActiveEngine(ai.EngineSelection{Kind: ai.SelectionOffline})
 				})
 			m.Separator()
-			m.Item("重新扫描本地引擎").OnClick(func() {
+			m.Item(i18n.T("重新扫描本地引擎")).OnClick(func() {
 				a.RescanAIEnginesAsync()
 			})
-			m.Item("配置本地 CLI 引擎…").OnClick(func() {
+			m.Item(i18n.T("配置本地 CLI 引擎…")).OnClick(func() {
 				a.OpenSettingsModalTab(1)
 			})
-			m.Item("配置自定义模型源…").OnClick(func() {
+			m.Item(i18n.T("配置自定义模型源…")).OnClick(func() {
 				a.OpenSettingsModalTab(2)
 			})
 		})
 
-		ui.Button("设置").Style(ghostBtnStyle).OnClick(func() {
+		ui.Button(i18n.T("设置")).Style(ghostBtnStyle).OnClick(func() {
 			a.OpenSettingsModal()
 		})
 	})
@@ -216,10 +215,10 @@ func (a *App) renderTopBar() {
 func cliEngineMenuSuffix(c ai.CLIStatus) string {
 	switch {
 	case !c.Installed:
-		return "（未安装）"
+		return i18n.T("（未安装）")
 	case c.LoggedIn:
-		return "（已登录）"
+		return i18n.T("（已登录）")
 	default:
-		return "（未登录）"
+		return i18n.T("（未登录）")
 	}
 }

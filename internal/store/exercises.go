@@ -87,11 +87,21 @@ func (s *Store) CreateExercisesDedup(ctx context.Context, items []model.Exercise
 		}
 		for rows.Next() {
 			var h string
-			if scanErr := rows.Scan(&h); scanErr == nil && h != "" {
+			if scanErr := rows.Scan(&h); scanErr != nil {
+				_ = rows.Close()
+				return nil, 0, fmt.Errorf("scan existing dedup hash: %w", scanErr)
+			}
+			if h != "" {
 				hashSet[h] = true
 			}
 		}
-		_ = rows.Close()
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return nil, 0, fmt.Errorf("iterate existing dedup hashes: %w", rowsErr)
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return nil, 0, fmt.Errorf("close existing dedup hashes: %w", closeErr)
+		}
 		existingHashes[cid] = hashSet
 	}
 

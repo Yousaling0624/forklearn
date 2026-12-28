@@ -1,9 +1,9 @@
 package uiapp
 
 import (
-	"fmt"
 	"strings"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 
 	s "github.com/egoist/mygo/style"
@@ -65,16 +65,16 @@ func (a *App) renderNewCourseModal() {
 		panel.Style(modalPanelStyle)
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("新建课程").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
-			ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+			ui.Text(i18n.T("新建课程")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
+			ui.Button(i18n.T("关闭")).Style(compactBtnStyle).OnClick(func() {
 				a.NewCourseOpen.Set(false)
 			})
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("课程名称").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("课程名称")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
 			ui.TextInput(a.NewCourseTitle).
-				Placeholder("例如：编译原理精读").
+				Placeholder(i18n.T("例如：编译原理精读")).
 				OnSubmit(func() {
 					a.SubmitNewCourse()
 				}).
@@ -83,9 +83,9 @@ func (a *App) renderNewCourseModal() {
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("课程简介（可选）").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("课程简介（可选）")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary))
 			ui.TextInput(a.NewCourseDesc).
-				Placeholder("简要描述学习目标或参考教材").
+				Placeholder(i18n.T("简要描述学习目标或参考教材")).
 				OnSubmit(func() {
 					a.SubmitNewCourse()
 				}).
@@ -99,10 +99,10 @@ func (a *App) renderNewCourseModal() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.PaddingTop(4)).Children(func() {
-			ui.Button("取消").Style(btnSecondaryStyle).OnClick(func() {
+			ui.Button(i18n.T("取消")).Style(btnSecondaryStyle).OnClick(func() {
 				a.NewCourseOpen.Set(false)
 			})
-			primaryButton("创建课程").OnClick(func() {
+			primaryButton(i18n.T("创建课程")).OnClick(func() {
 				a.SubmitNewCourse()
 			})
 		})
@@ -115,12 +115,12 @@ func (a *App) renderSearchModal() {
 
 		ui.Column().Style(spotlightHeaderStyle).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text("全局搜索").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
-				ui.Checkbox(a.SearchAllCourses, "跨全部课程")
+				ui.Text(i18n.T("全局搜索")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
+				ui.Checkbox(a.SearchAllCourses, i18n.T("跨全部课程"))
 			})
 
 			ui.SearchField(a.SearchQuery).
-				Placeholder("搜索节点标题、摘要或讲义正文…").
+				Placeholder(i18n.T("搜索节点标题、摘要或讲义正文…")).
 				AutoFocus().
 				Style(s.Width(s.Fill))
 		})
@@ -130,7 +130,7 @@ func (a *App) renderSearchModal() {
 				ui.Show(func() bool {
 					return a.SearchQuery.Get() == ""
 				}, func() {
-					ui.Text("输入至少 1 个字，即可搜索节点标题、摘要与讲义正文。").
+					ui.Text(i18n.T("输入至少 1 个字，即可搜索节点标题、摘要与讲义正文。")).
 						Style(s.FontSize(12), s.TextColor(macTextTertiary), s.PaddingX(8), s.PaddingY(14))
 				}, func() {
 					ui.Show(func() bool {
@@ -169,9 +169,9 @@ func (a *App) renderSearchModal() {
 					}, func() {
 						ui.Text(func() string {
 							if a.SearchBusy.Get() {
-								return "正在检索…"
+								return i18n.T("正在检索…")
 							}
-							return fmt.Sprintf("未找到包含“%s”的节点", a.SearchQuery.Get())
+							return i18n.Tf("未找到包含“%s”的节点", a.SearchQuery.Get())
 						}).Style(s.FontSize(13), s.TextColor(macTextSecondary), s.PaddingX(8), s.PaddingY(14))
 					})
 				})
@@ -179,8 +179,8 @@ func (a *App) renderSearchModal() {
 		})
 
 		ui.Row().Style(spotlightFooterStyle).Children(func() {
-			ui.Text("点击结果直接定位至讲义阅读器").Style(s.FontSize(11), s.TextColor(macTextTertiary), s.Grow(1))
-			ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+			ui.Text(i18n.T("点击结果直接定位至讲义阅读器")).Style(s.FontSize(11), s.TextColor(macTextTertiary), s.Grow(1))
+			ui.Button(i18n.T("关闭")).Style(compactBtnStyle).OnClick(func() {
 				a.SearchOpen.Set(false)
 			})
 		})

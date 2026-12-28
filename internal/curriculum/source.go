@@ -2,18 +2,22 @@ package curriculum
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
 )
 
+type localizedError string
+
+func (e localizedError) Error() string { return i18n.T(string(e)) }
+
 // ErrBinarySourceData is returned when a node's source slice or legacy content
 // contains raw binary streams, PDF headers, NUL bytes, or unreadable mojibake.
-var ErrBinarySourceData = errors.New("检测到原始教材片段为二进制或乱码旧数据，已拦截精讲生成，请重新导入或使用 AI Agent/MinerU 重新解析原文件")
+var ErrBinarySourceData error = localizedError("检测到原始教材片段为二进制或乱码旧数据，已拦截精讲生成，请重新导入或使用 AI Agent/MinerU 重新解析原文件")
 
 // LectureTargets returns all nodes eligible for AI lecture generation in deterministic order:
 //   - All non-fallback `section` nodes
@@ -230,7 +234,7 @@ func ExtractNodeSourceSlice(sourceMD string, node model.Node, contextLines int) 
 		}
 	}
 
-	return SourceSlice{}, fmt.Errorf("节点「%s」缺少可用的教材原文片段", node.Title)
+	return SourceSlice{}, errors.New(i18n.Tf("节点「%s」缺少可用的教材原文片段", node.Title))
 }
 
 func findHeadingRange(lines []string, title string, kind model.NodeKind) (int, int, bool) {
@@ -331,7 +335,7 @@ func ExtractHeadingSkeleton(sourceMD string) ([]SkeletonHeading, int) {
 		head, tail := extractHeadTail(lines, 0, totalLines-1)
 		return []SkeletonHeading{{
 			Level:     1,
-			Title:     "课程主体内容",
+			Title:     i18n.T("课程主体内容"),
 			StartLine: 1,
 			EndLine:   totalLines,
 			HeadText:  head,

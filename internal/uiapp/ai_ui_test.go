@@ -12,7 +12,9 @@ import (
 	"testing"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/config"
 	"forklearn/internal/runtimeenv"
+	"forklearn/internal/store"
 	"forklearn/internal/uiapp"
 
 	"github.com/egoist/mygo/ui"
@@ -248,5 +250,81 @@ func TestNodeMissingGuidanceAndCLILoginUI(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestStartupRestoresPersistedCLISelection(t *testing.T) {
+	ctx := context.Background()
+	cfgMgr, err := config.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("new config manager: %v", err)
+	}
+	st, err := store.Open(ctx, cfgMgr.DataDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.EnsureBuiltinSeed(ctx); err != nil {
+		t.Fatalf("ensure builtin seed: %v", err)
+	}
+
+	scanner := &ai.CLIScanner{
+		RuntimeDir: st.RuntimeDir(),
+		LookPathFn: func(file string) (string, error) {
+			if strings.HasPrefix(file, "claude") {
+				return `/fake/bin/claude`, nil
+			}
+			return "", exec.ErrNotFound
+		},
+		StatFn: func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
+		GetenvFn: func(key string) string {
+			if key == "ANTHROPIC_API_KEY" {
+				return "test-key"
+			}
+			return ""
+		},
+		RunVersionFn: func(context.Context, string) string { return "2.1.0" },
+	}
+	aiMgr := ai.NewManager(st, st.RuntimeDir(), ai.ManagerOptions{Scanner: scanner})
+	if err := aiMgr.SetSelection(ctx, ai.EngineSelection{Kind: ai.SelectionCLI, CLI: ai.CLIClaude}); err != nil {
+		t.Fatalf("persist selection: %v", err)
+	}
+
+	app, err := uiapp.New(cfgMgr, st, uiapp.Options{
+		AIMgr:     aiMgr,
+		NodeEnvFn: func(context.Context) runtimeenv.NodeEnvStatus { return runtimeenv.NodeEnvStatus{} },
+	})
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	t.Cleanup(app.Close)
+
+	sel := app.ActiveEngineSel.Peek()
+	if sel.Kind != ai.SelectionCLI || sel.CLI != ai.CLIClaude {
+		t.Fatalf("expected persisted Claude selection at startup, got %+v", sel)
+	}
+	label := app.ActiveEngineLabel.Peek()
+	if !strings.Contains(label, "Claude Code") || strings.Contains(label, "离线") {
+		t.Fatalf("expected startup engine label to resolve Claude Code, got %q", label)
+	}
+	eng, _ := aiMgr.ActiveEngine()
+	if eng == nil || eng.ID() != "cli:claude" {
+		t.Fatalf("expected active engine to be cli:claude after startup scan, got %v", eng)
+	}
+	foundClaude := false
+	for _, status := range app.CLIStatuses.Peek() {
+		if status.Kind == ai.CLIClaude && status.Installed && status.LoggedIn {
+			foundClaude = true
+		}
+	}
+	if !foundClaude {
+		t.Fatalf("expected startup scan statuses to include installed Claude, got %+v", app.CLIStatuses.Peek())
+	}
+	raw, ok, err := st.GetSetting(ctx, ai.ActiveEngineSettingsKey)
+	if err != nil || !ok {
+		t.Fatalf("read persisted selection: ok=%v err=%v", ok, err)
+	}
+	if !strings.Contains(raw, `"cli":"claude"`) {
+		t.Fatalf("startup must not overwrite persisted selection, got %s", raw)
 	}
 }

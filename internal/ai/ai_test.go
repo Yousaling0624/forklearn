@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +14,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"forklearn/internal/ai"
 	"forklearn/internal/importer"
@@ -65,6 +68,9 @@ func TestHelperProcess(t *testing.T) {
 		fmt.Println(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"半截未完成的输出..."}}`)
 		fmt.Fprintln(os.Stderr, "upstream connection reset by peer")
 		os.Exit(1)
+	case "stream_then_hang":
+		fmt.Println(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"部分输出"}}}`)
+		time.Sleep(30 * time.Second)
 	}
 	os.Exit(0)
 }
@@ -105,6 +111,62 @@ func mockProcessStarterCapturingStdin(mode string, capturedWorkDir *string, capt
 			"FORKLEARN_MOCK_STDIN_FILE="+stdinFile,
 		)
 		return cmd, nil
+	}
+}
+
+// blockingProcessStarter deliberately does not use exec.CommandContext: it verifies that
+// CLIEngine cancels a hanging subprocess itself (without relying on CommandContext).
+func blockingProcessStarter(mode string) ai.ProcessStarter {
+	return func(_ context.Context, _ string, _ []string, workDir string, env []string) (*exec.Cmd, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
+		cmd.Dir = workDir
+		cmd.Env = append(append([]string(nil), env...),
+			"FORKLEARN_MOCK_CLI=1",
+			"FORKLEARN_MOCK_MODE="+mode,
+		)
+		return cmd, nil
+	}
+}
+
+func TestCLIStreamCancellationKillsHangingProcess(t *testing.T) {
+	eng := &ai.CLIEngine{
+		Kind:           ai.CLIClaude,
+		Name:           "claude",
+		ExecutablePath: "mock-claude",
+		StartProcess:   blockingProcessStarter("stream_then_hang"),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotDelta := make(chan struct{})
+	var once sync.Once
+	done := make(chan error, 1)
+	go func() {
+		done <- eng.StreamChat(ctx, ai.ChatRequest{MaterialsDir: t.TempDir(), Prompt: "hang"}, func(ch ai.Chunk) {
+			if ch.Delta != "" {
+				once.Do(func() { close(gotDelta) })
+			}
+		})
+	}()
+
+	select {
+	case <-gotDelta:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for partial stream before cancel")
+	}
+
+	cancelStart := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled after cancel, got %v", err)
+		}
+		if elapsed := time.Since(cancelStart); elapsed > 4*time.Second {
+			t.Fatalf("cancellation took too long: %v", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StreamChat hung after context cancellation")
 	}
 }
 

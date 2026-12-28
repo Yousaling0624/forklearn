@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/runtimeenv"
 	"forklearn/internal/store"
@@ -250,7 +251,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 	}
 	sorted := SortAndDedupFiles(req.FilePaths)
 	if len(sorted) == 0 {
-		return nil, errors.New("请至少选择一个可导入的文档文件")
+		return nil, errors.New(i18n.T("请至少选择一个可导入的文档文件"))
 	}
 
 	enginePref := req.PreferredEngine
@@ -364,7 +365,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 				emitMu.Lock()
 				curDone := doneCount
 				emitMu.Unlock()
-				emit(curDone, baseName, string(enginePref), fmt.Sprintf("[%d/%d] 正在归档并解析 %s…", idx+1, len(sorted), baseName))
+				emit(curDone, baseName, string(enginePref), i18n.Tf("[%d/%d] 正在归档并解析 %s…", idx+1, len(sorted), baseName))
 
 				if err := copyFileBytes(srcPath, rawDst); err != nil {
 					fs := FileStatus{
@@ -372,7 +373,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 						SourcePath: srcPath,
 						EngineUsed: string(enginePref),
 						Status:     "fallback",
-						Error:      fmt.Sprintf("归档原文件失败：%v", err),
+						Error:      i18n.Tf("归档原文件失败：%v", err),
 						Fallback:   true,
 					}
 					outcomes[idx] = fileImportOutcome{status: fs}
@@ -380,7 +381,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 					doneCount++
 					fileStatuses = append(fileStatuses, fs)
 					emitMu.Unlock()
-					emit(idx+1, baseName, string(enginePref), fmt.Sprintf("[%d/%d] ⚠ %s 归档失败，已保留原文件：%v", idx+1, len(sorted), baseName, err))
+					emit(idx+1, baseName, string(enginePref), i18n.Tf("[%d/%d] ⚠ %s 归档失败，已保留原文件：%v", idx+1, len(sorted), baseName, err))
 					continue
 				}
 
@@ -405,7 +406,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 					doneCount++
 					fileStatuses = append(fileStatuses, fs)
 					emitMu.Unlock()
-					emit(idx+1, baseName, usedEngine, fmt.Sprintf("[%d/%d] ⚠ %s 解析失败（%v），已保留原文件并生成未解析节点", idx+1, len(sorted), baseName, parseErr))
+					emit(idx+1, baseName, usedEngine, i18n.Tf("[%d/%d] ⚠ %s 解析失败（%v），已保留原文件并生成未解析节点", idx+1, len(sorted), baseName, parseErr))
 					continue
 				}
 
@@ -430,7 +431,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 				doneCount++
 				fileStatuses = append(fileStatuses, fs)
 				emitMu.Unlock()
-				emit(idx+1, baseName, usedEngine, fmt.Sprintf("[%d/%d] ✓ %s 解析完成（引擎：%s）", idx+1, len(sorted), baseName, usedEngine))
+				emit(idx+1, baseName, usedEngine, i18n.Tf("[%d/%d] ✓ %s 解析完成（引擎：%s）", idx+1, len(sorted), baseName, usedEngine))
 			}
 		}()
 	}
@@ -438,7 +439,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 
 	if ctx.Err() != nil {
 		job.Status = "failed"
-		emit(doneCount, "", "", "导入已取消")
+		emit(doneCount, "", "", i18n.T("导入已取消"))
 		return nil, ctx.Err()
 	}
 
@@ -538,7 +539,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 	createdNodes, err := p.materializeNodes(ctx, course, existingNodes, mergedLines, chapters, fallbackFiles)
 	if err != nil {
 		job.Status = "failed"
-		emit(doneCount, "", "", "写入课程节点失败："+err.Error())
+		emit(doneCount, "", "", i18n.T("写入课程节点失败：")+err.Error())
 		return nil, err
 	}
 
@@ -548,7 +549,7 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 		job.Status = "done"
 	}
 	_ = p.Store.UpdateCourseOutlineStatus(ctx, course.ID, "ready")
-	emit(len(sorted), "", "", fmt.Sprintf("导入完成：共处理 %d 份文件，生成 %d 个学习节点（未解析 %d 个）", len(sorted), len(createdNodes), len(fallbackFiles)))
+	emit(len(sorted), "", "", i18n.Tf("导入完成：共处理 %d 份文件，生成 %d 个学习节点（未解析 %d 个）", len(sorted), len(createdNodes), len(fallbackFiles)))
 
 	return &ImportResult{
 		JobID:         job.ID,
@@ -565,14 +566,14 @@ func (p *Pipeline) ImportFiles(ctx context.Context, req ImportRequest, onProgres
 func (p *Pipeline) ImportPastedText(ctx context.Context, req ImportRequest, onProgress func(ImportProgress)) (*ImportResult, error) {
 	text := strings.TrimSpace(normalizeLineEndings(req.PastedMarkdown))
 	if text == "" {
-		return nil, errors.New("粘贴的文本内容不能为空")
+		return nil, errors.New(i18n.T("粘贴的文本内容不能为空"))
 	}
 	title := strings.TrimSpace(req.PastedTitle)
 	if title == "" {
 		title = strings.TrimSpace(req.CourseTitle)
 	}
 	if title == "" {
-		title = "粘贴资料"
+		title = i18n.T("粘贴资料")
 	}
 
 	tmpDir, err := os.MkdirTemp("", "forklearn-paste-*")
@@ -625,7 +626,7 @@ func (p *Pipeline) parseSingleFile(
 	// Custom command override.
 	if pref == EngineCustom || (strings.TrimSpace(customCmd) != "" && pref != EngineBuiltin) {
 		if p.RuntimeMgr == nil {
-			return "", "custom", errors.New("未初始化运行时管理器，无法执行自定义命令")
+			return "", "custom", errors.New(i18n.T("未初始化运行时管理器，无法执行自定义命令"))
 		}
 		tmpOut := filepath.Join(materialsDir, ".conv_"+randomHexID(4))
 		defer os.RemoveAll(tmpOut)
@@ -636,7 +637,7 @@ func (p *Pipeline) parseSingleFile(
 	// Explicit MinerU or MarkItDown.
 	if pref == EngineMinerU || pref == EngineMarkItDown {
 		if p.RuntimeMgr == nil {
-			return "", string(pref), fmt.Errorf("未初始化运行时管理器，无法调用 %s", pref)
+			return "", string(pref), errors.New(i18n.Tf("未初始化运行时管理器，无法调用 %s", pref))
 		}
 		tmpOut := filepath.Join(materialsDir, ".conv_"+randomHexID(4))
 		defer os.RemoveAll(tmpOut)
@@ -673,7 +674,7 @@ func (p *Pipeline) parseSingleFile(
 				}
 				return "", used3, aErr
 			}
-			return "", "auto", fmt.Errorf("无法解析 %s 文档", filepath.Base(rawPath))
+			return "", "auto", errors.New(i18n.Tf("无法解析 %s 文档", filepath.Base(rawPath)))
 
 		case ".pdf":
 			if md, bErr := ParsePDFBuiltin(rawPath); bErr == nil && IsReadableText(md) {
@@ -689,9 +690,9 @@ func (p *Pipeline) parseSingleFile(
 				if aErr == nil {
 					return md3, used3, nil
 				}
-				return "", "agent", fmt.Errorf("扫描版/复杂 PDF 经 AI Agent 解析失败：%w", aErr)
+				return "", "agent", fmt.Errorf("%s%w", i18n.T("扫描版/复杂 PDF 经 AI Agent 解析失败："), aErr)
 			}
-			return "", "auto", errors.New("该 PDF 未能提取可读文本（可能为扫描件），请安装 MinerU/MarkItDown 或配置可用 AI Agent")
+			return "", "auto", errors.New(i18n.T("该 PDF 未能提取可读文本（可能为扫描件），请安装 MinerU/MarkItDown 或配置可用 AI Agent"))
 
 		default:
 			if p.RuntimeMgr != nil {
@@ -706,7 +707,7 @@ func (p *Pipeline) parseSingleFile(
 				}
 				return "", "agent", aErr
 			}
-			return "", "auto", fmt.Errorf("格式 %s 需要 AI Agent 或已安装的 MarkItDown/MinerU 才能解析", ext)
+			return "", "auto", errors.New(i18n.Tf("格式 %s 需要 AI Agent 或已安装的 MarkItDown/MinerU 才能解析", ext))
 		}
 	}
 
@@ -730,7 +731,7 @@ func (p *Pipeline) parseSingleFile(
 			if md3, bErr := ParsePDFBuiltin(rawPath); bErr == nil && IsReadableText(md3) {
 				return md3, "builtin:pdf", nil
 			}
-			return "", "agent", fmt.Errorf("AI Agent 解析 PDF 失败（已禁止回落内置乱码解析）：%w", err)
+			return "", "agent", fmt.Errorf("%s%w", i18n.T("AI Agent 解析 PDF 失败（已禁止回落内置乱码解析）："), err)
 		}
 	} else if ext == ".pdf" {
 		// No AgentParser configured: try installed MinerU / MarkItDown if available, never emit binary mojibake.
@@ -739,7 +740,7 @@ func (p *Pipeline) parseSingleFile(
 				return md2, used2, nil
 			}
 		}
-		return "", "agent", errors.New("未配置可用 AI Agent 且未安装 MinerU/MarkItDown，PDF 已保留原文件并生成未解析节点")
+		return "", "agent", errors.New(i18n.T("未配置可用 AI Agent 且未安装 MinerU/MarkItDown，PDF 已保留原文件并生成未解析节点"))
 	}
 
 	// For DOCX / PPTX when no CLI agent succeeded (and no PARSE_ERROR): try installed converters or reliable pure-Go OOXML.
@@ -753,7 +754,7 @@ func (p *Pipeline) parseSingleFile(
 			return md2, used2, nil
 		}
 	}
-	return "", string(pref), fmt.Errorf("格式 %s 需要 AI Agent 或已安装的 MarkItDown/MinerU 才能解析", ext)
+	return "", string(pref), errors.New(i18n.Tf("格式 %s 需要 AI Agent 或已安装的 MarkItDown/MinerU 才能解析", ext))
 }
 
 func (p *Pipeline) tryInstalledConverters(ctx context.Context, rawPath, materialsDir string) (string, string, bool) {
@@ -792,7 +793,7 @@ func (p *Pipeline) parseWithBuiltin(rawPath, ext, assetsDir, assetPrefix string)
 		md, err := ParsePDFBuiltin(rawPath)
 		return md, "builtin:pdf", err
 	default:
-		return "", "builtin", fmt.Errorf("内置纯 Go 解析器不支持旧版二进制格式 %s", ext)
+		return "", "builtin", errors.New(i18n.Tf("内置纯 Go 解析器不支持旧版二进制格式 %s", ext))
 	}
 }
 
@@ -1044,7 +1045,7 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 	}
 	if len(hits) == 0 {
 		return []OutlineEntry{{
-			Title:      "导入内容",
+			Title:      i18n.T("导入内容"),
 			Kind:       model.NodeKindChapter,
 			SourceFile: sourceForLine(baseLine),
 			StartLine:  baseLine,
@@ -1094,7 +1095,7 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 			continue
 		}
 		if current == nil {
-			current = &chapterDraft{title: "导入章节", start: baseLine}
+			current = &chapterDraft{title: i18n.T("导入章节"), start: baseLine}
 			chapters = append(chapters, current)
 		}
 		key := SectionMergeKey(h.title)
@@ -1215,19 +1216,19 @@ func summarizeMarkdown(md, sourceFile string) string {
 		return trimmed
 	}
 	if sourceFile != "" {
-		return "来自 " + sourceFile
+		return i18n.T("来自 ") + sourceFile
 	}
 	return ""
 }
 
 func defaultCourseTitleFromFiles(paths []string) string {
 	if len(paths) == 0 {
-		return "新导入课程"
+		return i18n.T("新导入课程")
 	}
 	base := filepath.Base(paths[0])
 	name := strings.TrimSuffix(base, filepath.Ext(base))
 	if name == "" {
-		return "新导入课程"
+		return i18n.T("新导入课程")
 	}
 	return name
 }

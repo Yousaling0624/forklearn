@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 
 	s "github.com/egoist/mygo/style"
@@ -89,7 +90,7 @@ func (a *App) ClearSelection() {
 func (a *App) StartQuickAskFromSelection() {
 	a.RightPanelTab.Set(RightTabQuickAsk)
 	a.RightPanelOpen.Set(true)
-	a.StatusMessage.Set("已选中引用片段，可在右侧输入问题并点击「快速提问」")
+	a.StatusMessage.Set(i18n.T("已选中引用片段，可在右侧输入问题并点击「快速提问」"))
 }
 
 // StartForkFromSelection opens the Fork creation modal prefilled with the selected quote.
@@ -149,7 +150,7 @@ func (a *App) loadQuickAsksAsync(nodeID string) {
 				return
 			}
 			if err != nil {
-				a.ErrorMessage.Set("加载 QuickAsk 批注失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("加载 QuickAsk 批注失败：%s", err.Error()))
 				return
 			}
 			a.QuickAsks.Set(items)
@@ -165,7 +166,7 @@ func (a *App) SubmitQuickAsk() {
 	}
 	nodeID := a.ActiveNodeID.Peek()
 	if nodeID == "" {
-		a.ErrorMessage.Set("请先选择一个学习节点")
+		a.ErrorMessage.Set(i18n.T("请先选择一个学习节点"))
 		return
 	}
 	anchor := QuoteAnchor{
@@ -198,7 +199,7 @@ func (a *App) SubmitRightPanelFork() {
 	}
 	parentID := a.ActiveNodeID.Peek()
 	if parentID == "" {
-		a.ErrorMessage.Set("请先选择一个学习节点")
+		a.ErrorMessage.Set(i18n.T("请先选择一个学习节点"))
 		return
 	}
 	quote := strings.TrimSpace(a.SelectedQuote.Peek())
@@ -351,7 +352,7 @@ func (a *App) SubmitQuickAskForNode(nodeID, question string, anchor QuoteAnchor,
 
 		finalAnswer := strings.TrimSpace(buf.String())
 		if finalAnswer == "" {
-			finalAnswer = "（未获取到回答内容）"
+			finalAnswer = i18n.T("（未获取到回答内容）")
 		}
 
 		saved, saveErr := st.CreateQuickAsk(ctx, model.QuickAsk{
@@ -380,14 +381,14 @@ func (a *App) SubmitQuickAskForNode(nodeID, question string, anchor QuoteAnchor,
 			a.QuickAskStreamQuestion.Set("")
 			a.QuickAskStreamQuote.Set("")
 			if saveErr != nil {
-				a.ErrorMessage.Set("保存提问批注失败：" + saveErr.Error())
+				a.ErrorMessage.Set(i18n.Tf("保存提问批注失败：%s", saveErr.Error()))
 				return
 			}
 			if a.ActiveNodeID.Peek() == nodeID && listErr == nil {
 				a.QuickAsks.Set(items)
 			}
 			_ = saved
-			a.StatusMessage.Set("已保存提问批注")
+			a.StatusMessage.Set(i18n.T("已保存提问批注"))
 		})
 	}()
 }
@@ -407,7 +408,7 @@ func (a *App) DeleteQuickAskAsync(id string) {
 		ctx := context.Background()
 		if err := st.DeleteQuickAsk(ctx, id); err != nil {
 			a.Post(func() {
-				a.ErrorMessage.Set("删除批注失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("删除批注失败：%s", err.Error()))
 			})
 			return
 		}
@@ -419,7 +420,7 @@ func (a *App) DeleteQuickAskAsync(id string) {
 			if a.ActiveNodeID.Peek() == nodeID && listErr == nil {
 				a.QuickAsks.Set(items)
 			}
-			a.StatusMessage.Set("已删除提问批注")
+			a.StatusMessage.Set(i18n.T("已删除提问批注"))
 		})
 	}()
 }
@@ -441,7 +442,7 @@ func (a *App) LocateQuickAskInReader(qa model.QuickAsk) {
 	startRune, endRune, found := LocateQuoteAnchor(plain, anchor)
 	if !found {
 		a.HighlightedAnchor.Set(qa)
-		a.StatusMessage.Set("原文已变动，已展示保存的摘录上下文")
+		a.StatusMessage.Set(i18n.T("原文已变动，已展示保存的摘录上下文"))
 		return
 	}
 
@@ -459,29 +460,29 @@ func (a *App) LocateQuickAskInReader(qa model.QuickAsk) {
 	located.QuoteText = string(plainRunes[startRune:endRune])
 	located.SuffixText = string(plainRunes[endRune:sEnd])
 	a.HighlightedAnchor.Set(located)
-	a.StatusMessage.Set(fmt.Sprintf("已定位到原文第 %d 处匹配片段", located.Occurrence))
+	a.StatusMessage.Set(i18n.Tf("已定位到原文第 %d 处匹配片段", located.Occurrence))
 }
 
 func buildQuickAskSystemPrompt(node *model.Node, anchor QuoteAnchor) string {
 	var b strings.Builder
-	b.WriteString("你是 ForkLearn 学习树中的轻量答疑助手（QuickAsk）。请围绕用户当前阅读的讲义与划选摘录，给出精准、清晰、结构紧凑的中文解答，必要时使用规范的 LaTeX 数学公式（行内 `$...$`，块级 `$$...$$`）。\n")
+	b.WriteString(i18n.T("你是 ForkLearn 学习树中的轻量答疑助手（QuickAsk）。请围绕用户当前阅读的讲义与划选摘录，给出精准、清晰、结构紧凑的中文解答，必要时使用规范的 LaTeX 数学公式（行内 `$...$`，块级 `$$...$$`）。\n"))
 	if node != nil {
-		b.WriteString("\n当前节点标题：")
+		b.WriteString(i18n.T("\n当前节点标题："))
 		b.WriteString(node.Title)
 		if node.Summary != "" {
-			b.WriteString("\n节点摘要：")
+			b.WriteString(i18n.T("\n节点摘要："))
 			b.WriteString(node.Summary)
 		}
 		if node.ContentMD != "" {
-			b.WriteString("\n节点讲义片段：\n")
+			b.WriteString(i18n.T("\n节点讲义片段：\n"))
 			b.WriteString(truncateRunes(node.ContentMD, 2400))
 		}
 	}
 	if anchor.QuoteText != "" {
-		b.WriteString("\n\n用户划选的原文片段：")
+		b.WriteString(i18n.T("\n\n用户划选的原文片段："))
 		b.WriteString(anchor.QuoteText)
 		if anchor.PrefixText != "" || anchor.SuffixText != "" {
-			b.WriteString("\n上下文：")
+			b.WriteString(i18n.T("\n上下文："))
 			b.WriteString(anchor.PrefixText)
 			b.WriteString("【")
 			b.WriteString(anchor.QuoteText)
@@ -509,9 +510,9 @@ func (a *App) renderRightStudyPanel() {
 			ui.Button(func() string {
 				cnt := len(a.QuickAsks.Get())
 				if cnt > 0 {
-					return fmt.Sprintf("提问批注 (%d)", cnt)
+					return i18n.Tf("提问批注 (%d)", cnt)
 				}
-				return "提问批注"
+				return i18n.T("提问批注")
 			}).Style(
 				statusPillBtnStyle,
 				s.When(func() bool { return a.RightPanelTab.Get() == RightTabQuickAsk },
@@ -526,9 +527,9 @@ func (a *App) renderRightStudyPanel() {
 				n := a.ActiveNode.Get()
 				forks := directForksForNode(a.Nodes.Get(), n.ID)
 				if len(forks) > 0 {
-					return fmt.Sprintf("分支 (%d)", len(forks))
+					return i18n.Tf("分支 (%d)", len(forks))
 				}
-				return "分支"
+				return i18n.T("分支")
 			}).Style(
 				statusPillBtnStyle,
 				s.When(func() bool { return a.RightPanelTab.Get() == RightTabForks },
@@ -542,9 +543,9 @@ func (a *App) renderRightStudyPanel() {
 			ui.Button(func() string {
 				cnt := len(a.Exercises.Get())
 				if cnt > 0 {
-					return fmt.Sprintf("随堂习题 (%d)", cnt)
+					return i18n.Tf("随堂习题 (%d)", cnt)
 				}
-				return "随堂习题"
+				return i18n.T("随堂习题")
 			}).Style(
 				statusPillBtnStyle,
 				s.When(func() bool { return a.RightPanelTab.Get() == RightTabQuiz },
@@ -557,7 +558,7 @@ func (a *App) renderRightStudyPanel() {
 			})
 
 			ui.Box().Style(s.Grow(1))
-			ui.Button("收起").Style(btnTextStyle).OnClick(func() {
+			ui.Button(i18n.T("收起")).Style(btnTextStyle).OnClick(func() {
 				a.RightPanelOpen.Set(false)
 			})
 		})
@@ -585,11 +586,11 @@ func (a *App) renderRightQuickAskTab() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 							ui.Text(func() string {
 								if eng := a.QuickAskStreamEngine.Get(); eng != "" {
-									return "快速提问 · " + eng
+									return i18n.Tf("快速提问 · %s", eng)
 								}
-								return "快速提问 · 正在回答…"
+								return i18n.T("快速提问 · 正在回答…")
 							}).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary), s.Grow(1))
-							ui.Button("停止").Style(dangerCompactBtnStyle).OnClick(func() {
+							ui.Button(i18n.T("停止")).Style(dangerCompactBtnStyle).OnClick(func() {
 								a.CancelQuickAskStream()
 							})
 						})
@@ -605,14 +606,14 @@ func (a *App) renderRightQuickAskTab() {
 						})
 
 						ui.Text(func() string {
-							return "问：" + a.QuickAskStreamQuestion.Get()
+							return i18n.Tf("问：%s", a.QuickAskStreamQuestion.Get())
 						}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
 
 						streamText := func() string {
 							if txt := a.QuickAskStreamPreview.Get(); txt != "" {
 								return txt
 							}
-							return "_正在生成解答…_"
+							return i18n.T("_正在生成解答…_")
 						}
 						markdown.Stream(streamText, a.QuickAskStreamDone.Get, &a.mdOpts)
 					})
@@ -623,8 +624,8 @@ func (a *App) renderRightQuickAskTab() {
 					return len(a.QuickAsks.Get()) == 0 && !a.QuickAskStreaming.Get()
 				}, func() {
 					ui.Column().Style(s.Width(s.Fill), s.PaddingY(20), s.Align(s.Center), s.Gap(4)).Children(func() {
-						ui.Text("暂无提问批注").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
-						ui.Text("划选左侧讲义或直接在下方输入框提问。").Style(s.FontSize(11), s.TextColor(macTextSecondary))
+						ui.Text(i18n.T("暂无提问批注")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
+						ui.Text(i18n.T("划选左侧讲义或直接在下方输入框提问。")).Style(s.FontSize(11), s.TextColor(macTextSecondary))
 					})
 				})
 
@@ -646,7 +647,7 @@ func (a *App) renderRightQuickAskTab() {
 							})
 						}
 
-						ui.Text("问："+item.Question).Style(
+						ui.Text(i18n.Tf("问：%s", item.Question)).Style(
 							s.FontSize(12),
 							s.FontWeight(s.Semibold),
 							s.TextColor(macTextPrimary),
@@ -658,15 +659,15 @@ func (a *App) renderRightQuickAskTab() {
 
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 							if strings.TrimSpace(item.QuoteText) != "" {
-								ui.Button("定位原文").Style(btnTextStyle).OnClick(func() {
+								ui.Button(i18n.T("定位原文")).Style(btnTextStyle).OnClick(func() {
 									a.LocateQuickAskInReader(item)
 								})
 							}
-							ui.Button("转为分支").Style(btnTextStyle).OnClick(func() {
+							ui.Button(i18n.T("转为分支")).Style(btnTextStyle).OnClick(func() {
 								a.CreateForkAsync(a.ActiveNodeID.Peek(), truncateRunes(item.Question, 22), item.QuoteText, "lesson_quote", a.ActiveNodeID.Peek(), item.Question)
 							})
 							ui.Box().Style(s.Grow(1))
-							ui.Button("删除").Style(dangerCompactBtnStyle).OnClick(func() {
+							ui.Button(i18n.T("删除")).Style(dangerCompactBtnStyle).OnClick(func() {
 								a.DeleteQuickAskAsync(item.ID)
 							})
 						})
@@ -682,7 +683,7 @@ func (a *App) renderRightQuickAskTab() {
 			}, func() {
 				ui.Row().Style(quickAskQuotePillStyle, s.Align(s.Center), s.Gap(6)).Children(func() {
 					ui.Text(func() string {
-						return "引用：「" + truncateRunes(a.SelectedQuote.Get(), 30) + "」"
+						return i18n.Tf("引用：「%s」", truncateRunes(a.SelectedQuote.Get(), 30))
 					}).Style(s.FontSize(11), s.TextColor(macAccent), s.SingleLine(true), s.Grow(1))
 					ui.Button("×").Style(compactBtnStyle).OnClick(func() {
 						a.ClearSelection()
@@ -696,9 +697,9 @@ func (a *App) renderRightQuickAskTab() {
 				}
 				return "wide"
 			}, func(layout string) {
-				placeholder := "输入问题，Enter 快速提问；或点「转为分支」深入追问…"
+				placeholder := i18n.T("输入问题，Enter 快速提问；或点「转为分支」深入追问…")
 				if layout == "narrow" {
-					placeholder = "输入问题，Enter 快速提问…"
+					placeholder = i18n.T("输入问题，Enter 快速提问…")
 				}
 				ui.TextInput(a.QuickAskDraft).
 					Placeholder(placeholder).
@@ -711,7 +712,7 @@ func (a *App) renderRightQuickAskTab() {
 			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-				primaryButton("快速提问").
+				primaryButton(i18n.T("快速提问")).
 					Style(s.Grow(1)).
 					Disabled(func() bool {
 						return a.QuickAskStreaming.Get() || strings.TrimSpace(a.QuickAskDraft.Get()) == ""
@@ -720,8 +721,8 @@ func (a *App) renderRightQuickAskTab() {
 						a.SubmitQuickAsk()
 					})
 
-				ui.Button("转为分支").
-					Label("转为分支深入追问").
+				ui.Button(i18n.T("转为分支")).
+					Label(i18n.T("转为分支深入追问")).
 					Style(treeActionBtnStyle).
 					Disabled(func() bool {
 						return strings.TrimSpace(a.QuickAskDraft.Get()) == ""
@@ -737,8 +738,8 @@ func (a *App) renderRightQuickAskTab() {
 func (a *App) renderRightForksTab() {
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text("当前节点关联分支").Style(s.FontSize(11), s.TextColor(macTextSecondary), s.Grow(1))
-			ui.Button("新建分支").Style(treeActionBtnStyle).OnClick(func() {
+			ui.Text(i18n.T("当前节点关联分支")).Style(s.FontSize(11), s.TextColor(macTextSecondary), s.Grow(1))
+			ui.Button(i18n.T("新建分支")).Style(treeActionBtnStyle).OnClick(func() {
 				a.OpenNewForkModal(a.ActiveNodeID.Peek(), "node", a.ActiveNodeID.Peek(), a.SelectedQuote.Peek())
 			})
 		})
@@ -761,8 +762,8 @@ func (a *App) renderRightForksTab() {
 				forks := directForksForNode(a.Nodes.Peek(), n.ID)
 				if len(forks) == 0 {
 					ui.Column().Style(s.Width(s.Fill), s.PaddingY(20), s.Align(s.Center), s.Gap(4)).Children(func() {
-						ui.Text("暂无关联分支").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
-						ui.Text("点击右上角「新建分支」即可追问；也可在「提问批注」标签输入问题后点击「转为分支」。").Style(s.FontSize(11), s.TextColor(macTextSecondary))
+						ui.Text(i18n.T("暂无关联分支")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
+						ui.Text(i18n.T("点击右上角「新建分支」即可追问；也可在「提问批注」标签输入问题后点击「转为分支」。")).Style(s.FontSize(11), s.TextColor(macTextSecondary))
 					})
 					return
 				}

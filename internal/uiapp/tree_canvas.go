@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/tree"
 
@@ -193,7 +194,7 @@ func (a *App) FitTreeToView() {
 	a.TreePanX.Set(panX)
 	a.TreePanY.Set(panY)
 	a.recordTreeFit(w, h, panX, panY, zoom)
-	a.StatusMessage.Set("已自适应视图")
+	a.StatusMessage.Set(i18n.T("已自适应视图"))
 }
 
 // ComputeTreeLayout computes the current tree layout from Peeked signals (safe for Draw & event handlers).
@@ -222,7 +223,7 @@ func (a *App) ToggleTreeNodeCollapse(nodeID string) {
 // ExpandAllTreeNodes expands every chapter, section, and fork branch on the canvas.
 func (a *App) ExpandAllTreeNodes() {
 	a.TreeCollapsed.Set(map[string]bool{})
-	a.StatusMessage.Set("已展开全部学习树节点")
+	a.StatusMessage.Set(i18n.T("已展开全部学习树节点"))
 }
 
 // CollapseAllChapters collapses every chapter node so only the root and chapter row remain visible.
@@ -242,11 +243,11 @@ func (a *App) CollapseAllChapters() {
 		}
 	}
 	if collapsed == 0 {
-		a.StatusMessage.Set("当前章节没有下级小节，无需收起")
+		a.StatusMessage.Set(i18n.T("当前章节没有下级小节，无需收起"))
 		return
 	}
 	a.TreeCollapsed.Set(next)
-	a.StatusMessage.Set(fmt.Sprintf("已收起 %d 个章节（点击节点上的 + 可展开）", collapsed))
+	a.StatusMessage.Set(i18n.Tf("已收起 %d 个章节（点击节点上的 + 可展开）", collapsed))
 }
 
 // CenterActiveNode pans the canvas so the currently active node sits at the viewport center.
@@ -266,7 +267,7 @@ func (a *App) CenterActiveNode() {
 	cx, cy := box.Center()
 	a.TreePanX.Set(-cx * zoom)
 	a.TreePanY.Set(-cy * zoom)
-	a.StatusMessage.Set("已居中定位：" + cleanDisplayTitle(box.Node.Title))
+	a.StatusMessage.Set(i18n.Tf("已居中定位：%s", cleanDisplayTitle(box.Node.Title)))
 }
 
 // ZoomTreeBy adjusts the tree canvas zoom by factor around the viewport center.
@@ -319,9 +320,9 @@ func (a *App) renderTreeCanvas() {
 			a.renderTreeHoverCard()
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
-				ui.Text("当前没有课程").Style(s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
-				ui.Text("点击顶栏「+ 新建」或「导入资料」创建第一门学习树。").Style(s.FontSize(13), s.TextColor(macTextSecondary))
-				primaryButton("新建课程").OnClick(func() {
+				ui.Text(i18n.T("当前没有课程")).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
+				ui.Text(i18n.T("点击顶栏「+ 新建」或「导入资料」创建第一门学习树。")).Style(s.FontSize(13), s.TextColor(macTextSecondary))
+				primaryButton(i18n.T("新建课程")).OnClick(func() {
 					a.OpenNewCourseModal()
 				})
 			})
@@ -354,24 +355,24 @@ func (a *App) renderUnifiedTreeToolbar() {
 					s.SingleLine(true),
 				)
 
-				ui.Button("新建分支").Style(btnSecondaryStyle).OnClick(func() {
+				ui.Button(i18n.T("新建分支")).Style(btnSecondaryStyle).OnClick(func() {
 					a.OpenNewForkModal(a.ActiveNodeID.Peek(), "node", a.ActiveNodeID.Peek(), "")
 				})
 
 				ui.Show(func() bool {
 					return a.ActiveNode.Get().Kind == model.NodeKindFork
 				}, func() {
-					ui.Button("更多").Label("更多").Style(btnTextStyle).PopoverMenuButton(func(m *ui.Menu) {
-						m.Item("回溯主干").OnClick(func() {
+					ui.Button(i18n.T("更多")).Label(i18n.T("更多")).Style(btnTextStyle).PopoverMenuButton(func(m *ui.Menu) {
+						m.Item(i18n.T("回溯主干")).OnClick(func() {
 							a.JumpToTrunkAncestor(a.ActiveNodeID.Peek())
 						})
-						m.Item("删除分支").Danger().OnClick(func() {
+						m.Item(i18n.T("删除分支")).Danger().OnClick(func() {
 							a.DeleteActiveForkSubtree()
 						})
 					})
 				})
 
-				ui.Button("进入研读").Style(btnTextStyle).OnClick(func() {
+				ui.Button(i18n.T("进入研读")).Style(btnTextStyle).OnClick(func() {
 					a.ViewMode.Set(ViewModeStudy)
 				})
 			})
@@ -380,7 +381,7 @@ func (a *App) renderUnifiedTreeToolbar() {
 		ui.Box().Style(s.Grow(1))
 
 		// Center/Right section: Course actions.
-		primaryButton("生成精讲").
+		primaryButton(i18n.T("生成精讲")).
 			Disabled(func() bool { return a.ActiveCourseID.Get() == "" }).
 			OnClick(func() {
 				a.GenerateAllLectures()
@@ -390,7 +391,7 @@ func (a *App) renderUnifiedTreeToolbar() {
 			return countFailedCourseNodes(a.Nodes.Get()) > 0
 		}, func() {
 			warningActionButton(func() string {
-				return fmt.Sprintf("重解析 (%d)", countFailedCourseNodes(a.Nodes.Get()))
+				return i18n.Tf("重解析 (%d)", countFailedCourseNodes(a.Nodes.Get()))
 			}, func() {
 				a.RescanActiveCourseRawFiles(true)
 			}).Disabled(func() bool { return a.ImportBusy.Get() })
@@ -398,15 +399,15 @@ func (a *App) renderUnifiedTreeToolbar() {
 
 		ui.Button(func() string {
 			if a.OutlinePlanning.Get() {
-				return "规划中…"
+				return i18n.T("规划中…")
 			}
-			return "重排大纲"
+			return i18n.T("重排大纲")
 		}).Style(btnTextStyle).
 			Disabled(func() bool { return a.ActiveCourseID.Get() == "" || a.OutlinePlanning.Get() }).
 			OnClick(func() {
-				a.ShowConfirm("重排课程大纲",
-					"AI 将根据原始教材重新规划整门课程的大纲，并覆盖现有章节结构与精讲进度（原始教材仍保留在课程资料中）。确定继续吗？",
-					"重排大纲", true, func() {
+				a.ShowConfirm(i18n.T("重排课程大纲"),
+					i18n.T("AI 将根据原始教材重新规划整门课程的大纲，并覆盖现有章节结构与精讲进度（原始教材仍保留在课程资料中）。确定继续吗？"),
+					i18n.T("重排大纲"), true, func() {
 						a.PlanCourseOutlineAsync()
 					})
 			})
@@ -414,16 +415,16 @@ func (a *App) renderUnifiedTreeToolbar() {
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(macSeparator), s.NoShrink(true))
 
 		// View / tree layout controls.
-		ui.Button("全量展开").Style(btnTextStyle).OnClick(func() {
+		ui.Button(i18n.T("全量展开")).Style(btnTextStyle).OnClick(func() {
 			a.ExpandAllTreeNodes()
 		})
-		ui.Button("收起章").Style(btnTextStyle).OnClick(func() {
+		ui.Button(i18n.T("收起章")).Style(btnTextStyle).OnClick(func() {
 			a.CollapseAllChapters()
 		})
-		ui.Button("居中当前").Style(btnTextStyle).OnClick(func() {
+		ui.Button(i18n.T("居中当前")).Style(btnTextStyle).OnClick(func() {
 			a.CenterActiveNode()
 		})
-		ui.Button("适应视图").Style(btnTextStyle).OnClick(func() {
+		ui.Button(i18n.T("适应视图")).Style(btnTextStyle).OnClick(func() {
 			a.FitTreeToView()
 		})
 
@@ -942,7 +943,7 @@ func (a *App) renderTreeHoverCard() {
 					s.MaxLines(4),
 				)
 			} else if strings.TrimSpace(node.QuoteText) != "" {
-				ui.Text("引用："+truncateRunes(node.QuoteText, 80)).Style(
+				ui.Text(i18n.Tf("引用：%s", truncateRunes(node.QuoteText, 80))).Style(
 					s.FontSize(13),
 					s.TextColor(macTextSecondary),
 					s.LineHeight(1.6),
@@ -957,14 +958,14 @@ func (a *App) renderTreeHoverCard() {
 					s.NoShrink(true),
 				)
 				if box.ForkCount > 0 {
-					ui.Text(fmt.Sprintf("分支 %d", box.ForkCount)).Style(
+					ui.Text(i18n.Tf("分支 %d", box.ForkCount)).Style(
 						s.FontSize(12),
 						s.TextColor(macTextTertiary),
 						s.NoShrink(true),
 					)
 				}
 				if box.ExerciseCount > 0 {
-					ui.Text(fmt.Sprintf("习题 %d", box.ExerciseCount)).Style(
+					ui.Text(i18n.Tf("习题 %d", box.ExerciseCount)).Style(
 						s.FontSize(12),
 						s.TextColor(macTextTertiary),
 						s.NoShrink(true),
@@ -991,17 +992,17 @@ func treeCardBackground(kind model.NodeKind) s.Color {
 func treeCardMetaLabel(box tree.NodeBox) string {
 	switch box.Node.Kind {
 	case model.NodeKindRoot:
-		return "课程总纲"
+		return i18n.T("课程总纲")
 	case model.NodeKindChapter:
 		// Original教材 titles often already start with "第N章"; avoid a conflicting ordinal.
 		if titleHasChapterNumber(box.Node.Title) {
-			return "章"
+			return i18n.T("章")
 		}
-		return fmt.Sprintf("第 %d 章", box.ChapterOrdinal)
+		return i18n.Tf("第 %d 章", box.ChapterOrdinal)
 	case model.NodeKindFork:
-		return "⎇ 追问分支"
+		return i18n.T("⎇ 追问分支")
 	default:
-		return "小节精讲"
+		return i18n.T("小节精讲")
 	}
 }
 

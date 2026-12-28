@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"forklearn/internal/i18n"
 )
 
 const agentPerCandidateTimeout = 5 * time.Minute
@@ -85,7 +87,7 @@ func CheckParseError(raw string) (string, bool) {
 		if strings.HasPrefix(upper, "PARSE_ERROR") {
 			detail := strings.TrimSpace(strings.TrimPrefix(trimmed[len("PARSE_ERROR"):], ":"))
 			if detail == "" {
-				detail = "无法解析该文档内容"
+				detail = i18n.T("无法解析该文档内容")
 			}
 			return detail, true
 		}
@@ -219,9 +221,9 @@ func (p *AgentFileParser) Parse(ctx context.Context, materialsDir, srcPath, asse
 			ordered = filtered
 			if len(ordered) == 0 {
 				if ext == ".pdf" {
-					unsupportedBinaryErr = errors.New("该 PDF 未能提取可读文本（可能为扫描件或图片型 PDF），当前可用的纯文本 AI 引擎无法直接读取二进制 PDF；请改用支持原生读取 PDF 的 Claude/Gemini 引擎，或安装 MinerU / MarkItDown 后重试")
+					unsupportedBinaryErr = errors.New(i18n.T("该 PDF 未能提取可读文本（可能为扫描件或图片型 PDF），当前可用的纯文本 AI 引擎无法直接读取二进制 PDF；请改用支持原生读取 PDF 的 Claude/Gemini 引擎，或安装 MinerU / MarkItDown 后重试"))
 				} else {
-					unsupportedBinaryErr = fmt.Errorf("旧版二进制格式 %s 无法由纯文本 AI 引擎直接读取；请安装 MinerU / MarkItDown，或先将其另存为 .docx / .pptx 后重试", ext)
+					unsupportedBinaryErr = errors.New(i18n.Tf("旧版二进制格式 %s 无法由纯文本 AI 引擎直接读取；请安装 MinerU / MarkItDown，或先将其另存为 .docx / .pptx 后重试", ext))
 				}
 			}
 		}
@@ -276,7 +278,7 @@ func (p *AgentFileParser) Parse(ctx context.Context, materialsDir, srcPath, asse
 			}
 			cleaned := CleanMarkdownFences(rawOut)
 			if cleaned == "" || CheckAgentRefusal(cleaned) {
-				lastErr = fmt.Errorf("agent %s 返回空内容或无效元回复", cand.Name)
+				lastErr = errors.New(i18n.Tf("agent %s 返回空内容或无效元回复", cand.Name))
 				continue
 			}
 			return cleaned, "agent:" + cand.Name, nil, nil

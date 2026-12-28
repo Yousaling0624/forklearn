@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/store"
 )
@@ -65,16 +66,16 @@ func BuildConversationContext(ctx context.Context, st *store.Store, nodeID strin
 
 	var sb strings.Builder
 	if trunk != nil {
-		sb.WriteString("所属主干节点：")
+		sb.WriteString(i18n.T("所属主干节点："))
 		sb.WriteString(trunk.Title)
 		sb.WriteString("\n")
 		if strings.TrimSpace(trunk.Summary) != "" {
-			sb.WriteString("讲义摘要：")
+			sb.WriteString(i18n.T("讲义摘要："))
 			sb.WriteString(strings.TrimSpace(trunk.Summary))
 			sb.WriteString("\n")
 		}
 		if excerpt := truncateRunes(strings.TrimSpace(trunk.ContentMD), maxTrunkExcerptRunes); excerpt != "" {
-			sb.WriteString("讲义正文摘录：\n")
+			sb.WriteString(i18n.T("讲义正文摘录：\n"))
 			sb.WriteString(excerpt)
 			sb.WriteString("\n")
 		}
@@ -87,33 +88,33 @@ func BuildConversationContext(ctx context.Context, st *store.Store, nodeID strin
 		}
 		if n.OriginType == "exercise" && strings.TrimSpace(n.OriginRefID) != "" {
 			if ex, exErr := st.GetExercise(ctx, n.OriginRefID); exErr == nil && ex != nil {
-				sb.WriteString(fmt.Sprintf("分支「%s」绑定习题精讲上下文：\n", n.Title))
-				sb.WriteString(fmt.Sprintf("- 题型：%s | 难度：%s | 状态：%s\n", ex.QType, ex.Difficulty, ex.Status))
-				sb.WriteString("- 题干：\n")
+				sb.WriteString(i18n.Tf("分支「%s」绑定习题精讲上下文：\n", n.Title))
+				sb.WriteString(i18n.Tf("- 题型：%s | 难度：%s | 状态：%s\n", ex.QType, ex.Difficulty, ex.Status))
+				sb.WriteString(i18n.T("- 题干：\n"))
 				sb.WriteString(strings.TrimSpace(ex.StemMD))
 				sb.WriteString("\n")
 				if opts := strings.TrimSpace(ex.OptionsJSON); opts != "" && opts != "[]" {
-					sb.WriteString("- 选项：")
+					sb.WriteString(i18n.T("- 选项："))
 					sb.WriteString(opts)
 					sb.WriteString("\n")
 				}
 				if ans := strings.TrimSpace(ex.AnswerMD); ans != "" {
-					sb.WriteString("- 标准答案：")
+					sb.WriteString(i18n.T("- 标准答案："))
 					sb.WriteString(ans)
 					sb.WriteString("\n")
 				}
 				if ana := strings.TrimSpace(ex.AnalysisMD); ana != "" {
-					sb.WriteString("- 参考解析：")
+					sb.WriteString(i18n.T("- 参考解析："))
 					sb.WriteString(ana)
 					sb.WriteString("\n")
 				}
 				if ua := strings.TrimSpace(ex.UserAnswer); ua != "" {
-					sb.WriteString("- 学生当前作答：")
+					sb.WriteString(i18n.T("- 学生当前作答："))
 					sb.WriteString(ua)
 					sb.WriteString("\n")
 				}
 				if fb := strings.TrimSpace(ex.AIFeedbackMD); fb != "" {
-					sb.WriteString("- 批改反馈：")
+					sb.WriteString(i18n.T("- 批改反馈："))
 					sb.WriteString(fb)
 					sb.WriteString("\n")
 				}
@@ -121,7 +122,7 @@ func BuildConversationContext(ctx context.Context, st *store.Store, nodeID strin
 			}
 		}
 		if strings.TrimSpace(n.QuoteText) != "" {
-			sb.WriteString(fmt.Sprintf("分支「%s」绑定摘录（来源：%s）：%s\n", n.Title, n.OriginType, strings.TrimSpace(n.QuoteText)))
+			sb.WriteString(i18n.Tf("分支「%s」绑定摘录（来源：%s）：%s\n", n.Title, n.OriginType, strings.TrimSpace(n.QuoteText)))
 		}
 	}
 	out.ContextSummary = strings.TrimSpace(sb.String())
@@ -190,5 +191,5 @@ func truncateRunes(s string, maxRunes int) string {
 	if len(r) <= maxRunes {
 		return s
 	}
-	return string(r[:maxRunes]) + "\n…（已截断）"
+	return string(r[:maxRunes]) + i18n.T("\n…（已截断）")
 }

@@ -2,12 +2,14 @@ package importer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 )
 
@@ -50,7 +52,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 		return nil, fmt.Errorf("importer pipeline store is nil")
 	}
 	if strings.TrimSpace(req.CourseID) == "" {
-		return nil, fmt.Errorf("未指定要重新扫描的课程")
+		return nil, errors.New(i18n.T("未指定要重新扫描的课程"))
 	}
 
 	course, err := p.Store.GetCourse(ctx, req.CourseID)
@@ -115,14 +117,14 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 			if n.ID == req.OnlyNodeID {
 				rp, fn := resolveRawForNode(n)
 				if rp == "" {
-					return nil, fmt.Errorf("未在课程 raw/ 目录中找到节点「%s」对应的原始文件", n.Title)
+					return nil, errors.New(i18n.Tf("未在课程 raw/ 目录中找到节点「%s」对应的原始文件", n.Title))
 				}
 				targets = append(targets, rescanTarget{node: n, rawPath: rp, fileName: fn})
 				break
 			}
 		}
 		if len(targets) == 0 {
-			return nil, fmt.Errorf("未找到目标节点")
+			return nil, errors.New(i18n.T("未找到目标节点"))
 		}
 	} else {
 		// First collect fallback/failed nodes that have a raw/ file (deduplicated by rawPath).
@@ -139,7 +141,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 			}
 		}
 		if req.OnlyFallback && len(targets) == 0 {
-			return nil, fmt.Errorf("当前课程没有未能解析的文件")
+			return nil, errors.New(i18n.T("当前课程没有未能解析的文件"))
 		}
 		// If no existing nodes matched raw/ files (e.g. after AI outline planning rewrote SourceFile
 		// to "source.md" or ""), scan all supported files present in raw/ directly.
@@ -185,7 +187,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 	}
 
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("当前课程 raw/ 目录中没有可重新扫描的原始文件")
+		return nil, errors.New(i18n.T("当前课程 raw/ 目录中没有可重新扫描的原始文件"))
 	}
 
 	// Track root node and max order index for creating missing chapter nodes if raw/ files were unmatched.
@@ -288,7 +290,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 				emitMu.Lock()
 				curDone := doneCount
 				emitMu.Unlock()
-				emit(curDone, t.fileName, string(enginePref), fmt.Sprintf("正在解析 %s…", t.fileName))
+				emit(curDone, t.fileName, string(enginePref), i18n.Tf("正在解析 %s…", t.fileName))
 
 				stem := strings.TrimSuffix(t.fileName, filepath.Ext(t.fileName))
 				assetPrefix := fmt.Sprintf("rescan_%02d_%s", idx+1, stem)
@@ -373,7 +375,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 					t.node.SourceEndLine,
 				)
 			}
-			emit(idx+1, t.fileName, usedEngine, fmt.Sprintf("[%d/%d] ⚠ %s 解析失败：%v", idx+1, len(targets), t.fileName, parseErr))
+			emit(idx+1, t.fileName, usedEngine, i18n.Tf("[%d/%d] ⚠ %s 解析失败：%v", idx+1, len(targets), t.fileName, parseErr))
 			continue
 		}
 
@@ -419,7 +421,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 
 		summary := firstSummaryLine(cleanMD)
 		if summary == "" {
-			summary = fmt.Sprintf("已从 %s 重新解析提取讲义正文", t.fileName)
+			summary = i18n.Tf("已从 %s 重新解析提取讲义正文", t.fileName)
 		}
 
 		nodeID := t.node.ID
@@ -474,7 +476,7 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 		if res.UpdatedNodeID == "" {
 			res.UpdatedNodeID = nodeID
 		}
-		emit(idx+1, t.fileName, usedEngine, fmt.Sprintf("[%d/%d] ✓ %s 解析完成（引擎：%s）", idx+1, len(targets), t.fileName, usedEngine))
+		emit(idx+1, t.fileName, usedEngine, i18n.Tf("[%d/%d] ✓ %s 解析完成（引擎：%s）", idx+1, len(targets), t.fileName, usedEngine))
 	}
 
 	if res.SuccessCount > 0 {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"forklearn/internal/config"
@@ -21,6 +22,7 @@ import (
 type Store struct {
 	db      *sql.DB
 	dataDir string
+	seedMu  sync.Mutex
 }
 
 // Open initializes the SQLite database inside dataDir with WAL, foreign keys, and FTS5 migrations.
@@ -55,10 +57,15 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{
+	s := &Store{
 		db:      db,
 		dataDir: absDir,
-	}, nil
+	}
+	if err := s.recoverCourseDeleteStaging(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func buildSQLiteDSN(dbPath string) string {
@@ -211,20 +218,126 @@ func (s *Store) DeleteCourse(ctx context.Context, courseID string) error {
 		return fmt.Errorf("lookup course dir_name: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM courses WHERE id = ?`, courseID); err != nil {
+	coursePath, err := s.courseDirForDelete(dirName)
+	if err != nil {
 		_ = tx.Rollback()
-		return fmt.Errorf("delete course rows: %w", err)
+		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit delete course: %w", err)
+	stagedPath, err := s.stageCourseDirForDeletion(dirName, coursePath)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
 	}
 
-	if strings.TrimSpace(dirName) != "" {
-		coursePath := s.CourseDir(dirName)
-		if err := os.RemoveAll(coursePath); err != nil {
-			return fmt.Errorf("remove course directory %s: %w", coursePath, err)
-		}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM courses WHERE id = ?`, courseID); err != nil {
+		_ = tx.Rollback()
+		return restoreStagedCourseDir(coursePath, stagedPath, fmt.Errorf("delete course rows: %w", err))
 	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		return restoreStagedCourseDir(coursePath, stagedPath, fmt.Errorf("commit delete course: %w", err))
+	}
+
+	if stagedPath != "" {
+		// The database delete has committed. A failed best-effort cleanup must not
+		// turn a completed deletion into an error; the next Open retries it.
+		_ = os.RemoveAll(stagedPath)
+		_ = os.Remove(filepath.Dir(stagedPath))
+		_ = os.Remove(filepath.Join(s.dataDir, "courses", ".trash"))
+	}
+	return nil
+}
+
+func (s *Store) courseDirForDelete(dirName string) (string, error) {
+	if strings.TrimSpace(dirName) == "" {
+		return "", nil
+	}
+	if dirName != filepath.Base(dirName) ||
+		dirName == "." ||
+		dirName == ".." ||
+		strings.EqualFold(dirName, ".trash") {
+		return "", fmt.Errorf("unsafe course dir_name %q", dirName)
+	}
+	coursesRoot := filepath.Join(s.dataDir, "courses")
+	coursePath := filepath.Join(coursesRoot, dirName)
+	rel, err := filepath.Rel(coursesRoot, coursePath)
+	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("unsafe course dir_name %q", dirName)
+	}
+	return coursePath, nil
+}
+
+func (s *Store) stageCourseDirForDeletion(dirName, coursePath string) (string, error) {
+	if coursePath == "" {
+		return "", nil
+	}
+	if _, err := os.Lstat(coursePath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("stat course directory %s: %w", coursePath, err)
+	}
+	slotDir := filepath.Join(s.dataDir, "courses", ".trash", dirName)
+	if err := os.MkdirAll(slotDir, 0o755); err != nil {
+		return "", fmt.Errorf("create course delete staging directory: %w", err)
+	}
+	stagedPath := filepath.Join(slotDir, fmt.Sprintf("%d-%s", time.Now().UnixNano(), randomStoreHex(8)))
+	if err := os.Rename(coursePath, stagedPath); err != nil {
+		return "", fmt.Errorf("stage course directory %s for deletion: %w", coursePath, err)
+	}
+	return stagedPath, nil
+}
+
+func restoreStagedCourseDir(coursePath, stagedPath string, cause error) error {
+	if stagedPath == "" {
+		return cause
+	}
+	if err := os.Rename(stagedPath, coursePath); err != nil {
+		return errors.Join(cause, fmt.Errorf("restore course directory %s: %w", coursePath, err))
+	}
+	_ = os.Remove(filepath.Dir(stagedPath))
+	return cause
+}
+
+func (s *Store) recoverCourseDeleteStaging(ctx context.Context) error {
+	trashDir := filepath.Join(s.dataDir, "courses", ".trash")
+	slots, err := os.ReadDir(trashDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read course delete staging: %w", err)
+	}
+	for _, slot := range slots {
+		if !slot.IsDir() {
+			_ = os.Remove(filepath.Join(trashDir, slot.Name()))
+			continue
+		}
+		dirName := slot.Name()
+		coursePath, err := s.courseDirForDelete(dirName)
+		if err != nil {
+			return err
+		}
+		slotDir := filepath.Join(trashDir, dirName)
+		staged, err := os.ReadDir(slotDir)
+		if err != nil {
+			return fmt.Errorf("read course delete slot %s: %w", dirName, err)
+		}
+		var referenced int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM courses WHERE dir_name = ?`, dirName).Scan(&referenced); err != nil {
+			return fmt.Errorf("check staged course %s: %w", dirName, err)
+		}
+		if referenced > 0 && len(staged) > 0 {
+			if _, statErr := os.Lstat(coursePath); errors.Is(statErr, os.ErrNotExist) {
+				stagedPath := filepath.Join(slotDir, staged[0].Name())
+				if err := os.Rename(stagedPath, coursePath); err != nil {
+					return fmt.Errorf("restore staged course directory %s: %w", coursePath, err)
+				}
+			}
+		}
+		_ = os.RemoveAll(slotDir)
+	}
+	_ = os.Remove(trashDir)
 	return nil
 }
 

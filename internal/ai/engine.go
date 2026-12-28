@@ -3,6 +3,8 @@ package ai
 import (
 	"context"
 	"strings"
+
+	"forklearn/internal/i18n"
 )
 
 // CLIID identifies one of the 6 supported local AI Agent CLIs.
@@ -132,12 +134,12 @@ func NormalizePromptText(req ChatRequest) string {
 		b.WriteString("\n\n")
 	}
 	if ctxSum != "" {
-		b.WriteString("## 当前学习上下文\n")
+		b.WriteString(i18n.T("## 当前学习上下文\n"))
 		b.WriteString(ctxSum)
 		b.WriteString("\n\n")
 	}
 	if len(req.Messages) > 0 {
-		b.WriteString("## 历史对话记录\n")
+		b.WriteString(i18n.T("## 历史对话记录\n"))
 		for _, m := range req.Messages {
 			role := strings.TrimSpace(m.Role)
 			if role == "" {
@@ -151,7 +153,7 @@ func NormalizePromptText(req ChatRequest) string {
 		}
 	}
 	if prompt != "" {
-		b.WriteString("## 当前问题\n")
+		b.WriteString(i18n.T("## 当前问题\n"))
 		b.WriteString(prompt)
 		b.WriteString("\n")
 	}

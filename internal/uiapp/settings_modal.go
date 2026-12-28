@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/runtimeenv"
 
 	s "github.com/egoist/mygo/style"
@@ -104,17 +105,17 @@ func (a *App) renderParserEngineRow(key, name, desc string, status *ui.Signal[ru
 	ui.Dynamic(func() {
 		st := status.Get()
 		installed := st.Installed
-		btnLabel := "一键安装 " + name
+		btnLabel := i18n.Tf("一键安装 %s", name)
 		if installed {
-			btnLabel = "重新安装 " + name
+			btnLabel = i18n.Tf("重新安装 %s", name)
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 			ui.Row().Style(engineRowStyle).Children(func() {
 				ui.Text(name).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1))
 				if installed {
-					settingsStatusBadge("已安装", macTextPrimary)
+					settingsStatusBadge(i18n.T("已安装"), macTextPrimary)
 				} else {
-					settingsStatusBadge("未安装", macFallbackDot)
+					settingsStatusBadge(i18n.T("未安装"), macFallbackDot)
 				}
 				ui.Button(btnLabel).
 					Style(compactBtnStyle).
@@ -127,34 +128,34 @@ func (a *App) renderParserEngineRow(key, name, desc string, status *ui.Signal[ru
 				}, func() {
 					ui.Button(func() string {
 						if a.MinerUServerBusy.Get() {
-							return "正在启动…"
+							return i18n.T("正在启动…")
 						}
-						return "启动服务"
-					}).Label("启动 MinerU 本地服务").Style(compactBtnStyle).
+						return i18n.T("启动服务")
+					}).Label(i18n.T("启动 MinerU 本地服务")).Style(compactBtnStyle).
 						Disabled(func() bool { return a.MinerUServerBusy.Get() }).
 						OnClick(func() {
 							a.StartMinerUServerAsync()
 						})
 				})
 			})
-			ui.Collapsible("路径与版本", a.settingsDetailsOpen(key), func() {
+			ui.Collapsible(i18n.T("路径与版本"), a.settingsDetailsOpen(key), func() {
 				ui.Column().Style(engineDetailPanelStyle).Children(func() {
 					path := st.ExecutablePath
 					if path == "" {
-						path = "未安装"
+						path = i18n.T("未安装")
 					}
 					version := st.Version
 					if version == "" {
 						if installed {
-							version = "未检测到版本"
+							version = i18n.T("未检测到版本")
 						} else {
 							version = "—"
 						}
 					}
-					settingsDetailLine("路径：", path)
-					settingsDetailLine("版本：", version)
+					settingsDetailLine(i18n.T("路径："), path)
+					settingsDetailLine(i18n.T("版本："), version)
 					if desc != "" {
-						settingsDetailLine("说明：", desc)
+						settingsDetailLine(i18n.T("说明："), desc)
 					}
 				})
 			})
@@ -168,33 +169,33 @@ func (a *App) renderCLIEngineRow(cli ai.CLIStatus, isActive bool) {
 			ui.Text(cli.Name).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1))
 			switch {
 			case isActive:
-				settingsStatusBadge("当前", macAccent)
+				settingsStatusBadge(i18n.T("当前"), macAccent)
 			case !cli.Installed:
-				settingsStatusBadge("未安装", macTextTertiary)
+				settingsStatusBadge(i18n.T("未安装"), macTextTertiary)
 			case cli.LoggedIn:
-				settingsStatusBadge("已登录", macAccent)
+				settingsStatusBadge(i18n.T("已登录"), macAccent)
 			default:
-				settingsStatusBadge("未登录", macWarning)
+				settingsStatusBadge(i18n.T("未登录"), macWarning)
 			}
 			switch {
 			case !cli.Installed:
-				ui.Button("安装").
-					Label("安装 " + cli.Name).
+				ui.Button(i18n.T("安装")).
+					Label(i18n.Tf("安装 %s", cli.Name)).
 					Style(compactBtnStyle).
 					Disabled(func() bool { return a.CLIInstallBusy.Get() }).
 					OnClick(func() {
 						a.StartCLIInstall(cli.Kind)
 					})
 			case !cli.LoggedIn:
-				ui.Button("登录").
-					Label("登录 " + cli.Name).
+				ui.Button(i18n.T("登录")).
+					Label(i18n.Tf("登录 %s", cli.Name)).
 					Style(compactBtnStyle).
 					OnClick(func() {
 						a.LaunchCLITerminalLogin(cli)
 					})
 			default:
-				ui.Button("设为当前").
-					Label("激活 " + cli.Name).
+				ui.Button(i18n.T("设为当前")).
+					Label(i18n.Tf("激活 %s", cli.Name)).
 					Style(compactBtnStyle).
 					Disabled(isActive).
 					OnClick(func() {
@@ -205,24 +206,24 @@ func (a *App) renderCLIEngineRow(cli ai.CLIStatus, isActive bool) {
 					})
 			}
 		})
-		ui.Collapsible("路径与版本", a.settingsDetailsOpen("cli-"+string(cli.Kind)), func() {
+		ui.Collapsible(i18n.T("路径与版本"), a.settingsDetailsOpen("cli-"+string(cli.Kind)), func() {
 			ui.Column().Style(engineDetailPanelStyle).Children(func() {
 				path := cli.ExecutablePath
 				if path == "" {
-					path = "未安装"
+					path = i18n.T("未安装")
 				}
 				version := cli.Version
 				if version == "" {
 					if cli.Installed {
-						version = "未检测到版本"
+						version = i18n.T("未检测到版本")
 					} else {
 						version = "—"
 					}
 				}
-				settingsDetailLine("路径：", path)
-				settingsDetailLine("版本：", version)
+				settingsDetailLine(i18n.T("路径："), path)
+				settingsDetailLine(i18n.T("版本："), version)
 				if cli.LoginDetail != "" {
-					settingsDetailLine("登录状态：", cli.LoginDetail)
+					settingsDetailLine(i18n.T("登录状态："), cli.LoginDetail)
 				}
 			})
 		})
@@ -234,14 +235,14 @@ func (a *App) renderSettingsModal() {
 		panel.Style(settingsModalStyle)
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("设置").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-			ui.Segmented(a.SettingsTab, "文档解析与存储", "本地 CLI 引擎", "自定义模型源").Label("设置分类")
+			ui.Text(i18n.T("设置")).Style(s.FontSize(16), s.FontWeight(s.Semibold))
+			ui.Segmented(a.SettingsTab, i18n.T("文档解析与存储"), i18n.T("本地 CLI 引擎"), i18n.T("自定义模型源")).Label(i18n.T("设置分类"))
 			ui.Box().Style(s.Grow(1))
-			ui.Button("刷新状态").Style(compactBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("刷新状态")).Style(compactBtnStyle).OnClick(func() {
 				a.RefreshRuntimeToolsAsync()
 				a.RefreshAIEnginesAsync()
 			})
-			ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("关闭")).Style(compactBtnStyle).OnClick(func() {
 				a.SaveParserSettingsAsync()
 				a.SettingsOpen.Set(false)
 			})
@@ -261,7 +262,7 @@ func (a *App) renderSettingsModal() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			primaryButton("完成").OnClick(func() {
+			primaryButton(i18n.T("完成")).OnClick(func() {
 				a.SaveParserSettingsAsync()
 				a.SettingsOpen.Set(false)
 			})
@@ -281,18 +282,40 @@ func (a *App) renderParserSettingsTabContent() {
 	// Section 1: Data directory quick info
 	ui.Row().Style(settingsCardStyle, s.Align(s.Center)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-			ui.Text("本地数据目录").Style(s.FontSize(13), s.FontWeight(s.Medium))
+			ui.Text(i18n.T("本地数据目录")).Style(s.FontSize(13), s.FontWeight(s.Medium))
 			ui.Text(a.DataDir).Style(s.FontSize(11), s.TextColor(macTextSecondary), s.SingleLine(true))
 		})
-		ui.Button("更改目录…").Style(compactBtnStyle).OnClick(func() {
+		ui.Button(i18n.T("更改目录…")).Style(compactBtnStyle).OnClick(func() {
 			a.ChooseDataDir()
+		})
+	})
+
+	// Section 1.25: Interface language
+	ui.Row().Style(settingsCardStyle, s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			ui.Text(i18n.T("界面语言")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+			ui.Text(i18n.T("切换后立即应用，并保存到当前数据目录。")).
+				Style(s.FontSize(11), s.TextColor(macTextSecondary))
+		})
+		ui.Button(func() string {
+			if a.Language.Get() == string(i18n.LanguageEn) {
+				return "English"
+			}
+			return i18n.T("简体中文")
+		}).Label(i18n.T("选择界面语言")).Style(compactBtnStyle).PopoverMenuButton(func(m *ui.Menu) {
+			m.Item("简体中文").Checked(a.Language.Get() == string(i18n.LanguageZhCN)).OnClick(func() {
+				a.SetLanguage(string(i18n.LanguageZhCN))
+			})
+			m.Item("English").Checked(a.Language.Get() == string(i18n.LanguageEn)).OnClick(func() {
+				a.SetLanguage(string(i18n.LanguageEn))
+			})
 		})
 	})
 
 	// Section 1.5: Default document parser engine selector (shared with import & rescan)
 	ui.Column().Style(settingsCardStyle).Children(func() {
-		ui.Text("默认文档解析引擎").Style(s.FontSize(13), s.FontWeight(s.Medium))
-		ui.Text("导入资料、重新扫描和单文件重新解析均使用此处选定的引擎（公式/扫描件推荐 MinerU，普通文字 PDF/PPT 推荐 MarkItDown）。").
+		ui.Text(i18n.T("默认文档解析引擎")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+		ui.Text(i18n.T("导入资料、重新扫描和单文件重新解析均使用此处选定的引擎（公式/扫描件推荐 MinerU，普通文字 PDF/PPT 推荐 MarkItDown）。")).
 			Style(s.FontSize(11), s.TextColor(macTextSecondary))
 		a.renderImportEngineChips()
 	})
@@ -300,16 +323,16 @@ func (a *App) renderParserSettingsTabContent() {
 	// Section 2: MinerU & MarkItDown One-Click Installer
 	ui.Column().Style(settingsCardStyle).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("离线文档解析增强（隔离 Python 3.11 环境，自动下载便携 uv）").
+			ui.Text(i18n.T("离线文档解析增强（隔离 Python 3.11 环境，自动下载便携 uv）")).
 				Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1))
-			ui.Checkbox(a.UseChinaMirror, "国内镜像源加速")
+			ui.Checkbox(a.UseChinaMirror, i18n.T("国内镜像源加速"))
 		})
 
 		// MinerU row
-		a.renderParserEngineRow("parser-mineru", "MinerU", "学术 PDF / 公式排版增强（可选，默认优先使用 AI Agent 解析）", a.MinerUStatus, runtimeenv.ToolMinerU)
+		a.renderParserEngineRow("parser-mineru", "MinerU", i18n.T("学术 PDF / 公式排版增强（可选，默认优先使用 AI Agent 解析）"), a.MinerUStatus, runtimeenv.ToolMinerU)
 
 		// MarkItDown row
-		a.renderParserEngineRow("parser-markitdown", "MarkItDown", "Office / PDF 离线增强（可选，DOCX/PPTX 已内置纯 Go 保底引擎）", a.MarkItDownStatus, runtimeenv.ToolMarkItDown)
+		a.renderParserEngineRow("parser-markitdown", "MarkItDown", i18n.T("Office / PDF 离线增强（可选，DOCX/PPTX 已内置纯 Go 保底引擎）"), a.MarkItDownStatus, runtimeenv.ToolMarkItDown)
 
 		// Live install progress section
 		ui.Show(func() bool {
@@ -327,7 +350,7 @@ func (a *App) renderParserSettingsTabContent() {
 					ui.Show(func() bool {
 						return a.InstallBusy.Get()
 					}, func() {
-						ui.Button("取消安装").Style(dangerBtnStyle).OnClick(func() {
+						ui.Button(i18n.T("取消安装")).Style(dangerBtnStyle).OnClick(func() {
 							a.CancelToolInstall()
 						})
 					})
@@ -336,7 +359,7 @@ func (a *App) renderParserSettingsTabContent() {
 						st := a.InstallStage.Get()
 						return !a.InstallBusy.Get() && (st == runtimeenv.StageFailed || st == runtimeenv.StageCanceled)
 					}, func() {
-						ui.Button("重试安装").Style(compactBtnStyle).OnClick(func() {
+						ui.Button(i18n.T("重试安装")).Style(compactBtnStyle).OnClick(func() {
 							a.StartToolInstall(a.InstallTool.Peek())
 						})
 					})
@@ -349,16 +372,16 @@ func (a *App) renderParserSettingsTabContent() {
 					ui.Text(func() string {
 						line := a.InstallLastLine.Get()
 						if line == "" {
-							return "等待输出…"
+							return i18n.T("等待输出…")
 						}
-						return "最近日志：" + line
+						return i18n.Tf("最近日志：%s", line)
 					}).Style(s.FontSize(11), s.TextColor(macTextSecondary), s.SingleLine(true))
 				})
 
 				ui.Show(func() bool {
 					return a.InstallLogs.Get() != ""
 				}, func() {
-					ui.Collapsible("安装日志", a.settingsDetailsOpen("parser-install-logs"), func() {
+					ui.Collapsible(i18n.T("安装日志"), a.settingsDetailsOpen("parser-install-logs"), func() {
 						ui.ScrollView().Style(installLogBoxStyle).Children(func() {
 							ui.Text(a.InstallLogs).Style(s.FontSize(11), s.TextColor(macTextSecondary))
 						})
@@ -370,11 +393,11 @@ func (a *App) renderParserSettingsTabContent() {
 
 	// Section 3: Advanced Custom Parser Command
 	ui.Column().Style(settingsCardStyle).Children(func() {
-		ui.Text("高级自定义解析命令（可选）").Style(s.FontSize(13), s.FontWeight(s.Medium))
-		ui.Text("支持占位符：{input}（输入文件路径）、{output}（输出 Markdown 路径）、{output_dir}（输出目录）。").
+		ui.Text(i18n.T("高级自定义解析命令（可选）")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+		ui.Text(i18n.T("支持占位符：{input}（输入文件路径）、{output}（输出 Markdown 路径）、{output_dir}（输出目录）。")).
 			Style(s.FontSize(11), s.TextColor(macTextSecondary))
 		ui.TextInput(a.CustomParserCmd).
-			Placeholder(`例如：markitdown "{input}" > "{output}"`).
+			Placeholder(i18n.T(`例如：markitdown "{input}" > "{output}"`)).
 			Style(s.Width(s.Fill))
 	})
 }
@@ -386,23 +409,23 @@ func (a *App) renderCLISettingsTab() {
 			ui.Row().Style(settingsCardStyle, s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
 					ui.Text(func() string {
-						return "当前激活引擎：" + a.ActiveEngineLabel.Get()
+						return i18n.Tf("当前激活引擎：%s", a.ActiveEngineLabel.Get())
 					}).Style(s.FontSize(13), s.FontWeight(s.Medium))
 					ui.Text(func() string {
 						env := a.NodeEnv.Get()
 						if env.Available() {
 							if env.NodeInstalled {
-								return fmt.Sprintf("已检测到 Node.js %s（支持一键安装本地 CLI）", env.NodeVersion)
+								return i18n.Tf("已检测到 Node.js %s（支持一键安装本地 CLI）", env.NodeVersion)
 							}
-							return fmt.Sprintf("已检测到 Bun %s（支持一键安装本地 CLI）", env.BunVersion)
+							return i18n.Tf("已检测到 Bun %s（支持一键安装本地 CLI）", env.BunVersion)
 						}
-						return "未检测到 Node.js / Bun（安装本地 CLI 时将弹出引导）"
+						return i18n.T("未检测到 Node.js / Bun（安装本地 CLI 时将弹出引导）")
 					}).Style(s.FontSize(11), s.TextColor(macTextSecondary))
 				})
-				ui.Button("仅用离线检索").Style(compactBtnStyle).OnClick(func() {
+				ui.Button(i18n.T("仅用离线检索")).Style(compactBtnStyle).OnClick(func() {
 					a.SelectActiveEngine(ai.EngineSelection{Kind: ai.SelectionOffline})
 				})
-				ui.Button("自动选择").Style(compactBtnStyle).OnClick(func() {
+				ui.Button(i18n.T("自动选择")).Style(compactBtnStyle).OnClick(func() {
 					a.SelectActiveEngine(ai.EngineSelection{Kind: ai.SelectionAuto})
 				})
 			})
@@ -410,10 +433,10 @@ func (a *App) renderCLISettingsTab() {
 			// Section A: 6 Local Agent CLIs
 			ui.Column().Style(settingsCardStyle).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text("本机 AI Agent CLI（自动锁定只读 materials/ 沙箱）").
+					ui.Text(i18n.T("本机 AI Agent CLI（自动锁定只读 materials/ 沙箱）")).
 						Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1))
-					ui.Button("重新扫描").
-						Label("重新扫描本地 CLI").
+					ui.Button(i18n.T("重新扫描")).
+						Label(i18n.T("重新扫描本地 CLI")).
 						Style(compactBtnStyle).
 						OnClick(func() {
 							a.RescanAIEnginesAsync()
@@ -423,7 +446,7 @@ func (a *App) renderCLISettingsTab() {
 				ui.Dynamic(func() {
 					clis := a.CLIStatuses.Get()
 					if len(clis) == 0 {
-						ui.Text("正在扫描本机 CLI…").Style(s.FontSize(12), s.TextColor(macTextSecondary))
+						ui.Text(i18n.T("正在扫描本机 CLI…")).Style(s.FontSize(12), s.TextColor(macTextSecondary))
 						return
 					}
 					sel := a.ActiveEngineSel.Get()
@@ -440,10 +463,10 @@ func (a *App) renderCLISettingsTab() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.PaddingTop(6)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 							ui.Text(func() string {
-								return fmt.Sprintf("CLI 安装 [%s]：%s", a.CLIInstallTarget.Get(), a.CLIInstallLastLine.Get())
+								return i18n.Tf("CLI 安装 [%s]：%s", a.CLIInstallTarget.Get(), a.CLIInstallLastLine.Get())
 							}).Style(s.FontSize(11), s.TextColor(macTextSecondary), s.Grow(1), s.SingleLine(true))
 							ui.Show(func() bool { return a.CLIInstallBusy.Get() }, func() {
-								ui.Button("取消 CLI 安装").Style(dangerBtnStyle).OnClick(func() {
+								ui.Button(i18n.T("取消 CLI 安装")).Style(dangerBtnStyle).OnClick(func() {
 									a.CancelCLIInstall()
 								})
 							})
@@ -452,7 +475,7 @@ func (a *App) renderCLISettingsTab() {
 							ui.ProgressBar(a.CLIInstallPercent).Style(s.Width(s.Fill), s.Height(5))
 						})
 						ui.Show(func() bool { return a.CLIInstallLogs.Get() != "" }, func() {
-							ui.Collapsible("安装日志", a.settingsDetailsOpen("cli-install-logs"), func() {
+							ui.Collapsible(i18n.T("安装日志"), a.settingsDetailsOpen("cli-install-logs"), func() {
 								ui.ScrollView().Style(installLogBoxStyle).Children(func() {
 									ui.Text(a.CLIInstallLogs).Style(s.FontSize(11), s.TextColor(macTextSecondary))
 								})
@@ -472,9 +495,9 @@ func (a *App) renderProvidersSettingsTab() {
 			// Custom OpenAI-Compatible Providers CRUD
 			ui.Column().Style(settingsCardStyle).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text("自定义 OpenAI 兼容模型源").Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1))
+					ui.Text(i18n.T("自定义 OpenAI 兼容模型源")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1))
 					ui.Text(func() string {
-						return "当前引擎：" + a.ActiveEngineLabel.Get()
+						return i18n.Tf("当前引擎：%s", a.ActiveEngineLabel.Get())
 					}).Style(s.FontSize(11), s.TextColor(macTextSecondary))
 				})
 
@@ -482,7 +505,7 @@ func (a *App) renderProvidersSettingsTab() {
 				ui.Dynamic(func() {
 					provs := a.AIProviders.Get()
 					if len(provs) == 0 {
-						ui.Text("暂未添加自定义模型源，可在下方新建。").
+						ui.Text(i18n.T("暂未添加自定义模型源，可在下方新建。")).
 							Style(s.FontSize(11), s.TextColor(macTextSecondary))
 						return
 					}
@@ -504,14 +527,14 @@ func (a *App) renderProvidersSettingsTab() {
 									ui.Text(p.Name).Style(s.FontSize(12), s.FontWeight(s.Medium))
 									ui.Text(p.BaseURL).Style(s.FontSize(11), s.TextColor(macTextSecondary), s.SingleLine(true))
 								})
-								ui.Button("编辑").
-									Label("编辑 " + p.Name).
+								ui.Button(i18n.T("编辑")).
+									Label(i18n.Tf("编辑 %s", p.Name)).
 									Style(compactBtnStyle).
 									OnClick(func() {
 										a.EditAIProvider(p)
 									})
-								ui.Button("删除").
-									Label("删除 " + p.Name).
+								ui.Button(i18n.T("删除")).
+									Label(i18n.Tf("删除 %s", p.Name)).
 									Style(dangerBtnStyle).
 									OnClick(func() {
 										a.DeleteAIProviderAsync(p.ID)
@@ -527,7 +550,7 @@ func (a *App) renderProvidersSettingsTab() {
 											btnText = "✓ " + modelID
 										}
 										ui.Button(btnText).
-											Label("激活 " + p.Name + " " + modelID).
+											Label(i18n.Tf("激活 %s %s", p.Name, modelID)).
 											Style(modelChipStyle).
 											OnClick(func() {
 												a.SelectActiveEngine(ai.EngineSelection{
@@ -547,35 +570,35 @@ func (a *App) renderProvidersSettingsTab() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.PaddingTop(6)).Children(func() {
 					ui.Text(func() string {
 						if a.ProviderEditingID.Get() != "" {
-							return "编辑自定义模型源"
+							return i18n.T("编辑自定义模型源")
 						}
-						return "新增自定义模型源"
+						return i18n.T("新增自定义模型源")
 					}).Style(s.FontSize(12), s.FontWeight(s.Medium))
 
 					ui.TextInput(a.ProviderFormName).
-						Placeholder("模型源名称（例如：DeepSeek / OpenRouter / 本地 Ollama）").
-						Label("模型源名称").
+						Placeholder(i18n.T("模型源名称（例如：DeepSeek / OpenRouter / 本地 Ollama）")).
+						Label(i18n.T("模型源名称")).
 						Style(s.Width(s.Fill))
 
 					ui.TextInput(a.ProviderFormBaseURL).
-						Placeholder("Base URL（例如：https://api.openai.com/v1）").
-						Label("模型源 Base URL").
+						Placeholder(i18n.T("Base URL（例如：https://api.openai.com/v1）")).
+						Label(i18n.T("模型源 Base URL")).
 						Style(s.Width(s.Fill))
 
 					ui.TextInput(a.ProviderFormAPIKey).
-						Placeholder("API Key（本地 Ollama 可留空）").
-						Label("模型源 API Key").
+						Placeholder(i18n.T("API Key（本地 Ollama 可留空）")).
+						Label(i18n.T("模型源 API Key")).
 						Style(s.Width(s.Fill))
 
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.TextInput(a.ProviderManualModel).
-							Placeholder("手动输入模型 ID（如 deepseek-chat，多个可用逗号分隔）").
-							Label("手动模型 ID").
+							Placeholder(i18n.T("手动输入模型 ID（如 deepseek-chat，多个可用逗号分隔）")).
+							Label(i18n.T("手动模型 ID")).
 							Style(s.Grow(1))
-						ui.Button("添加模型").Style(compactBtnStyle).OnClick(func() {
+						ui.Button(i18n.T("添加模型")).Style(compactBtnStyle).OnClick(func() {
 							a.AddManualProviderModel()
 						})
-						ui.Button("拉取模型").
+						ui.Button(i18n.T("拉取模型")).
 							Style(compactBtnStyle).
 							Disabled(func() bool { return a.ProviderFormBusy.Get() }).
 							OnClick(func() {
@@ -592,7 +615,7 @@ func (a *App) renderProvidersSettingsTab() {
 							for _, mod := range models {
 								modelID := mod
 								ui.Button(modelID + " ×").
-									Label("移除模型 " + modelID).
+									Label(i18n.Tf("移除模型 %s", modelID)).
 									Style(modelChipStyle).
 									OnClick(func() {
 										a.RemoveProviderModel(modelID)
@@ -609,17 +632,17 @@ func (a *App) renderProvidersSettingsTab() {
 					})
 
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Button("测试连通").
+						ui.Button(i18n.T("测试连通")).
 							Style(compactBtnStyle).
 							Disabled(func() bool { return a.ProviderFormBusy.Get() }).
 							OnClick(func() {
 								a.TestProviderConnectionAsync()
 							})
-						ui.Button("重置表单").Style(compactBtnStyle).OnClick(func() {
+						ui.Button(i18n.T("重置表单")).Style(compactBtnStyle).OnClick(func() {
 							a.ResetProviderForm()
 						})
 						ui.Box().Style(s.Grow(1))
-						primaryButton("保存模型源").OnClick(func() {
+						primaryButton(i18n.T("保存模型源")).OnClick(func() {
 							a.SaveAIProviderAsync()
 						})
 					})
@@ -643,25 +666,25 @@ func (a *App) renderNodeGuideModal() {
 			s.Shadow(modalDialogShadow),
 		))
 
-		ui.Text("需要先安装 Node.js 或 Bun").Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
-		ui.Text("安装本地 AI Agent CLI 依赖 npm 或 Bun。请先任选以下一种方式安装，装完点击「重新检测」即可继续：").
+		ui.Text(i18n.T("需要先安装 Node.js 或 Bun")).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
+		ui.Text(i18n.T("安装本地 AI Agent CLI 依赖 npm 或 Bun。请先任选以下一种方式安装，装完点击「重新检测」即可继续：")).
 			Style(s.FontSize(12), s.TextColor(macTextSecondary))
 
 		ui.Column().Style(settingsCardStyle).Children(func() {
-			ui.Text("1. 官网图形安装包（推荐新手）").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
+			ui.Text(i18n.T("1. 官网图形安装包（推荐新手）")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
 			ui.Text(guide.DownloadURL).Style(s.FontSize(11), s.TextColor(macAccent))
-			ui.Text(fmt.Sprintf("2. %s 命令行一键安装", guide.PlatformName)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
+			ui.Text(i18n.Tf("2. %s 命令行一键安装", guide.PlatformName)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
 			ui.Text(guide.QuickCommand).Style(s.FontSize(12), s.TextColor(macTextPrimary))
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-			ui.Button("复制安装命令").Style(compactBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("复制安装命令")).Style(compactBtnStyle).OnClick(func() {
 				a.CopyNodeInstallCommand()
 			})
-			primaryButton("重新检测").OnClick(func() {
+			primaryButton(i18n.T("重新检测")).OnClick(func() {
 				a.RecheckNodeAndRetryCLI()
 			})
-			ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("关闭")).Style(compactBtnStyle).OnClick(func() {
 				a.NodeGuideOpen.Set(false)
 			})
 		})

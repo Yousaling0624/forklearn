@@ -9,10 +9,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"forklearn/internal/i18n"
 )
 
+type localizedError string
+
+func (e localizedError) Error() string { return i18n.T(string(e)) }
+
 // ErrNodeNotInstalled is returned when neither Node.js (npm) nor Bun is available on the system.
-var ErrNodeNotInstalled = errors.New("未检测到本机 Node.js / npm 或 Bun 运行环境")
+var ErrNodeNotInstalled error = localizedError("未检测到本机 Node.js / npm 或 Bun 运行环境")
 
 // NodeEnvStatus describes detected Node.js, npm, and Bun installations.
 type NodeEnvStatus struct {
@@ -188,7 +194,7 @@ const chinaNPMRegistry = "https://registry.npmmirror.com"
 func (m *Manager) InstallCLIAgent(ctx context.Context, cliID string, nodeEnv NodeEnvStatus, useChinaMirror bool, onProgress func(InstallProgress)) error {
 	spec, ok := LookupCLIInstallSpec(cliID)
 	if !ok {
-		return fmt.Errorf("不支持的 CLI 引擎：%s", cliID)
+		return errors.New(i18n.Tf("不支持的 CLI 引擎：%s", cliID))
 	}
 
 	emit := func(stage InstallStage, pct float64, line string, errMsg string) {
@@ -204,7 +210,7 @@ func (m *Manager) InstallCLIAgent(ctx context.Context, cliID string, nodeEnv Nod
 		}
 	}
 
-	emit(StageChecking, 0.05, fmt.Sprintf("正在检测 Node.js / Bun 环境以安装 %s…", spec.DisplayName), "")
+	emit(StageChecking, 0.05, i18n.Tf("正在检测 Node.js / Bun 环境以安装 %s…", spec.DisplayName), "")
 	if !nodeEnv.Available() {
 		msg := ErrNodeNotInstalled.Error()
 		emit(StageFailed, 0.05, msg, msg)
@@ -253,7 +259,7 @@ func (m *Manager) InstallCLIAgent(ctx context.Context, cliID string, nodeEnv Nod
 		}
 	}
 
-	emit(StageInstalling, 0.25, fmt.Sprintf("执行：%s %s", filepath.Base(cmdName), strings.Join(args, " ")), "")
+	emit(StageInstalling, 0.25, i18n.Tf("执行：%s %s", filepath.Base(cmdName), strings.Join(args, " ")), "")
 	runner := m.CmdRunner
 	if runner == nil {
 		runner = defaultRunCommand
@@ -270,15 +276,15 @@ func (m *Manager) InstallCLIAgent(ctx context.Context, cliID string, nodeEnv Nod
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			emit(StageCanceled, 0, "已取消 CLI 安装", "")
+			emit(StageCanceled, 0, i18n.T("已取消 CLI 安装"), "")
 			return context.Canceled
 		}
-		msg := fmt.Sprintf("安装 %s 失败：%v", spec.DisplayName, err)
+		msg := i18n.Tf("安装 %s 失败：%v", spec.DisplayName, err)
 		emit(StageFailed, 0.90, msg, msg)
 		return errors.New(msg)
 	}
 
-	emit(StageDone, 1.0, fmt.Sprintf("%s 安装完成", spec.DisplayName), "")
+	emit(StageDone, 1.0, i18n.Tf("%s 安装完成", spec.DisplayName), "")
 	return nil
 }
 
@@ -286,7 +292,7 @@ func (m *Manager) InstallCLIAgent(ctx context.Context, cliID string, nodeEnv Nod
 func LaunchTerminalLogin(cliID string, executablePath string) error {
 	spec, ok := LookupCLIInstallSpec(cliID)
 	if !ok {
-		return fmt.Errorf("不支持的 CLI：%s", cliID)
+		return errors.New(i18n.Tf("不支持的 CLI：%s", cliID))
 	}
 
 	exe := strings.TrimSpace(executablePath)
@@ -323,7 +329,7 @@ end tell`, cmdStr)
 				return exec.Command(term.bin, term.args...).Start()
 			}
 		}
-		return fmt.Errorf("未找到可用的系统终端程序，请手动在终端运行：%s", spec.LoginCommand)
+		return errors.New(i18n.Tf("未找到可用的系统终端程序，请手动在终端运行：%s", spec.LoginCommand))
 	}
 }
 

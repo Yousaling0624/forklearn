@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/runtimeenv"
 )
@@ -202,7 +204,7 @@ func (e *CLIEngine) BuildCommandArgs(req ChatRequest, prompt string) []string {
 // keeps stderr strictly for diagnostics, and emits Chunk.Reset on multi-turn assistant messages.
 func (e *CLIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk func(Chunk)) error {
 	if strings.TrimSpace(e.ExecutablePath) == "" {
-		return fmt.Errorf("CLI %s 尚未安装或未配置可执行路径", e.Name)
+		return errors.New(i18n.Tf("CLI %s 尚未安装或未配置可执行路径", e.Name))
 	}
 
 	workDir := strings.TrimSpace(req.MaterialsDir)
@@ -240,11 +242,13 @@ func (e *CLIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk fun
 		if isBatch {
 			resolvedArgs = SanitizeBatchArgs(resolvedArgs)
 		}
-		cmd = exec.CommandContext(ctx, resolvedExe, resolvedArgs...)
+		// Cancellation is handled below so the whole process tree can be terminated before waiting.
+		cmd = exec.Command(resolvedExe, resolvedArgs...)
 		runtimeenv.HideCommandWindow(cmd)
 		cmd.Dir = workDir
 		cmd.Env = env
 	}
+	prepareProcessCommand(cmd)
 	if viaStdin {
 		// Piping the prompt avoids Windows' 32767-character command-line limit, which large
 		// chapter lecture prompts exceed ("The filename or extension is too long").
@@ -263,7 +267,36 @@ func (e *CLIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk fun
 	}
 
 	parser := newCLIStreamParser(e.Kind, e.ID(), onChunk)
-	scanErr := parser.parseStream(stdout)
+	parseDone := make(chan error, 1)
+	go func() {
+		parseDone <- parser.parseStream(stdout)
+	}()
+
+	var scanErr error
+	select {
+	case scanErr = <-parseDone:
+	case <-ctx.Done():
+		terminateProcessTree(cmd)
+		select {
+		case <-parseDone:
+		case <-time.After(3 * time.Second):
+			_ = stdout.Close()
+			select {
+			case <-parseDone:
+			case <-time.After(time.Second):
+			}
+		}
+		waitDone := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(waitDone)
+		}()
+		select {
+		case <-waitDone:
+		case <-time.After(2 * time.Second):
+		}
+		return ctx.Err()
+	}
 	waitErr := cmd.Wait()
 
 	if ctx.Err() != nil {
@@ -275,9 +308,9 @@ func (e *CLIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk fun
 	if waitErr != nil {
 		errDetail := strings.TrimSpace(stderrBuf.String())
 		if errDetail != "" {
-			return fmt.Errorf("cli %s 退出异常 (%v): %s", e.Name, waitErr, truncateRunes(errDetail, 300))
+			return errors.New(i18n.Tf("cli %s 退出异常 (%v): %s", e.Name, waitErr, truncateRunes(errDetail, 300)))
 		}
-		return fmt.Errorf("cli %s 退出异常: %w", e.Name, waitErr)
+		return fmt.Errorf("%s: %w", i18n.Tf("cli %s 退出异常", e.Name), waitErr)
 	}
 
 	if onChunk != nil {
@@ -295,7 +328,7 @@ func (e *CLIEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk fun
 func (e *CLIEngine) GenerateStructured(ctx context.Context, req StructuredRequest) (string, error) {
 	prompt := strings.TrimSpace(req.Prompt)
 	if strings.TrimSpace(req.SchemaHint) != "" {
-		prompt += "\n\n请严格按以下 JSON 结构输出，不要包含多余解释：\n" + strings.TrimSpace(req.SchemaHint)
+		prompt += i18n.T("\n\n请严格按以下 JSON 结构输出，不要包含多余解释：\n") + strings.TrimSpace(req.SchemaHint)
 	}
 	var buf strings.Builder
 	err := e.StreamChat(ctx, ChatRequest{
@@ -363,7 +396,7 @@ func (r *CLIAgentFileRunner) ParseFile(ctx context.Context, materialsDir string,
 			text := strings.TrimSpace(string(raw))
 			if text != "" && utf8.RuneCountInString(text) <= maxInlineParseTextRunes {
 				req.DisableTools = true
-				prompt = fmt.Sprintf(
+				prompt = i18n.Tf(
 					"以下是文档 `%s` 的原始提取文本，请将其完整整理为结构清晰、保留标题层级、列表、表格与公式的 Markdown 教材内容（不添加多余前后缀说明）。直接输出 Markdown，不要使用代码围栏。若内容完全为乱码或无法辨识，请仅在第一行输出 `PARSE_ERROR: <原因>`。\n\n---\n%s",
 					strings.TrimSuffix(baseName, ".extracted.txt"), text,
 				)
@@ -372,7 +405,7 @@ func (r *CLIAgentFileRunner) ParseFile(ctx context.Context, materialsDir string,
 	}
 	if prompt == "" {
 		// The agent runs with cwd locked to the stage dir containing only this one file.
-		prompt = fmt.Sprintf(
+		prompt = i18n.Tf(
 			"请以只读方式读取当前目录下的文件 `%s`，将其完整整理为结构清晰的 Markdown 教材内容（保留章节标题、列表、表格与公式，不添加多余前后缀说明）。若文件损坏、加密或完全无法读取，请仅在第一行输出 `PARSE_ERROR: <原因>`。",
 			baseName,
 		)

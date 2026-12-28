@@ -9,6 +9,7 @@ import (
 
 	"forklearn/internal/ai"
 	"forklearn/internal/curriculum"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/store"
 	"forklearn/internal/tree"
@@ -217,7 +218,7 @@ func ExtractFromNode(ctx context.Context, st *store.Store, eng ai.Engine, course
 		if combinedSource.Len() > 0 {
 			combinedSource.WriteString("\n\n")
 		}
-		fmt.Fprintf(&combinedSource, "### 章节：%s\n%s", n.Title, text)
+		combinedSource.WriteString(i18n.Tf("### 章节：%s\n%s", n.Title, text))
 		if combinedSource.Len() > 24000 {
 			break
 		}
@@ -265,12 +266,14 @@ func ExtractFromNode(ctx context.Context, st *store.Store, eng ai.Engine, course
 	}, nil
 }
 
-const extractSystemPrompt = `你是 ForkLearn 教材例题与习题摘取专家。
+func extractSystemPromptText() string {
+	return i18n.T(`你是 ForkLearn 教材例题与习题摘取专家。
 请仔细阅读提供的原始教材/讲义片段，摘取出其中的全部「课本例题（textbook_example）」和「课堂/课后习题（textbook_exercise）」。
 要求：
 1. 修复 PDF 断行、残缺符号与破碎公式，统一使用规范 Markdown 与 LaTeX 公式（行内 $...$，块级 $$...$$）。
 2. 若原教材给出了答案或解答，完整保留并整理清晰；若未给出完整解析，请补全严谨的分步参考解析（analysis_md）。
-3. 严格按 JSON 格式输出，不要包含多余的说明文字。`
+3. 严格按 JSON 格式输出，不要包含多余的说明文字。`)
+}
 
 const extractSchemaHint = `{
   "exercises": [
@@ -290,9 +293,9 @@ func extractWithAI(ctx context.Context, eng ai.Engine, courseID, nodeID, materia
 	req := ai.StructuredRequest{
 		CourseID:     courseID,
 		MaterialsDir: materialsDir,
-		SystemPrompt: extractSystemPrompt,
-		Prompt:       "请从以下教材内容中摘取全部例题与习题，输出 JSON：\n\n" + truncateQuizRunes(sourceText, 12000),
-		SchemaHint:   extractSchemaHint,
+		SystemPrompt: extractSystemPromptText(),
+		Prompt:       i18n.T("请从以下教材内容中摘取全部例题与习题，输出 JSON：\n\n") + truncateQuizRunes(sourceText, 12000),
+		SchemaHint:   i18n.T(extractSchemaHint),
 	}
 	raw, err := eng.GenerateStructured(ctx, req)
 	if err != nil {
@@ -332,5 +335,5 @@ func truncateQuizRunes(s string, maxRunes int) string {
 	if len(rs) <= maxRunes {
 		return string(rs)
 	}
-	return string(rs[:maxRunes]) + "\n…（已截断）"
+	return string(rs[:maxRunes]) + i18n.T("\n…（已截断）")
 }

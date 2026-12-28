@@ -533,3 +533,284 @@ func TestPlannerDeterministicMergesDuplicateChaptersAndSections(t *testing.T) {
 		t.Fatalf("expected 4 section lecture targets, got %d", len(res.TargetNodeIDs))
 	}
 }
+
+func setupQueueControlCourse(t *testing.T) (*store.Store, model.Course) {
+	t.Helper()
+	sourceMD := strings.Join([]string{
+		"# 第一章 队列控制",
+		"## 1.1 第一节",
+		"第一节原始教材正文。",
+		"## 1.2 第二节",
+		"第二节原始教材正文。",
+	}, "\n")
+	st, c := setupTestCourse(t, sourceMD)
+	ctx := context.Background()
+	nodes := []model.Node{
+		{ID: "q_root", CourseID: c.ID, TrunkAncestorID: "q_root", Kind: model.NodeKindRoot, OrderIndex: 0, Title: c.Title},
+		{ID: "q_sec1", CourseID: c.ID, ParentID: "q_root", TrunkAncestorID: "q_sec1", Kind: model.NodeKindSection, OrderIndex: 1, Title: "1.1 第一节", SourceStartLine: 2, SourceEndLine: 3},
+		{ID: "q_sec2", CourseID: c.ID, ParentID: "q_root", TrunkAncestorID: "q_sec2", Kind: model.NodeKindSection, OrderIndex: 2, Title: "1.2 第二节", SourceStartLine: 4, SourceEndLine: 5},
+	}
+	for _, n := range nodes {
+		if err := st.CreateNode(ctx, n); err != nil {
+			t.Fatalf("create node %s: %v", n.ID, err)
+		}
+	}
+	return st, c
+}
+
+func waitQueueCondition(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestPauseStopsActiveStreamAndResumeContinues(t *testing.T) {
+	st, c := setupQueueControlCourse(t)
+	ctx := context.Background()
+
+	firstStarted := make(chan struct{})
+	var firstOnce sync.Once
+	var mu sync.Mutex
+	starts := map[string]int{}
+
+	eng := &mockEngine{
+		id: "mock:pause",
+		streamFn: func(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error {
+			mu.Lock()
+			starts[req.NodeID]++
+			attempt := starts[req.NodeID]
+			mu.Unlock()
+			if req.NodeID == "q_sec1" && attempt == 1 {
+				firstOnce.Do(func() { close(firstStarted) })
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			onChunk(ai.Chunk{Delta: "# 讲义 " + req.NodeID, EngineUsed: "mock:pause"})
+			onChunk(ai.Chunk{Done: true, EngineUsed: "mock:pause"})
+			return nil
+		},
+	}
+
+	q := curriculum.NewQueue(st, func() ai.Engine { return eng })
+	defer q.Close()
+
+	if err := q.Enqueue(ctx, c.ID, []string{"q_sec1", "q_sec2"}, false); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first section to start")
+	}
+
+	q.Pause(c.ID)
+	waitQueueCondition(t, "paused queue with interrupted node requeued", func() bool {
+		p := q.Progress(c.ID)
+		return p.Paused && !p.Running && p.Queued == 2
+	})
+
+	mu.Lock()
+	sec2Starts := starts["q_sec2"]
+	mu.Unlock()
+	if sec2Starts != 0 {
+		t.Fatalf("second section must not start while paused, got %d starts", sec2Starts)
+	}
+	firstNode, err := st.GetNode(ctx, "q_sec1")
+	if err != nil {
+		t.Fatalf("get paused node: %v", err)
+	}
+	if firstNode.GenStatus != model.GenStatusQueued {
+		t.Fatalf("expected interrupted node back to queued, got %s", firstNode.GenStatus)
+	}
+	if firstNode.ContentMD != "" {
+		t.Fatalf("paused partial stream must not be saved, got %q", firstNode.ContentMD)
+	}
+
+	q.Resume(c.ID)
+	waitQueueCondition(t, "resume completes both sections", func() bool {
+		p := q.Progress(c.ID)
+		return !p.Paused && !p.Running && p.Queued == 0 && p.Completed == 2
+	})
+
+	mu.Lock()
+	sec1Starts, sec2Starts := starts["q_sec1"], starts["q_sec2"]
+	mu.Unlock()
+	if sec1Starts != 2 || sec2Starts != 1 {
+		t.Fatalf("expected sec1 to run twice (interrupted + resumed) and sec2 once, got sec1=%d sec2=%d", sec1Starts, sec2Starts)
+	}
+	for _, id := range []string{"q_sec1", "q_sec2"} {
+		n, err := st.GetNode(ctx, id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if n.GenStatus != model.GenStatusDone || !strings.Contains(n.ContentMD, "# 讲义 "+id) {
+			t.Fatalf("expected %s completed with saved lecture, got status=%s content=%q", id, n.GenStatus, n.ContentMD)
+		}
+	}
+}
+
+func TestCancelCurrentSkipsNodeAndContinuesQueue(t *testing.T) {
+	st, c := setupQueueControlCourse(t)
+	ctx := context.Background()
+
+	firstStarted := make(chan struct{})
+	var firstOnce sync.Once
+	completedCh := make(chan string, 4)
+
+	eng := &mockEngine{
+		id: "mock:cancel-current",
+		streamFn: func(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error {
+			if req.NodeID == "q_sec1" {
+				firstOnce.Do(func() { close(firstStarted) })
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			onChunk(ai.Chunk{Delta: "# 讲义 " + req.NodeID, EngineUsed: "mock:cancel-current"})
+			onChunk(ai.Chunk{Done: true, EngineUsed: "mock:cancel-current"})
+			return nil
+		},
+	}
+
+	q := curriculum.NewQueue(st, func() ai.Engine { return eng }, curriculum.WithOnEvent(func(ev curriculum.Event) {
+		if ev.Kind == curriculum.EventCompleted {
+			completedCh <- ev.NodeID
+		}
+	}))
+	defer q.Close()
+
+	if err := q.Enqueue(ctx, c.ID, []string{"q_sec1", "q_sec2"}, false); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first section to start")
+	}
+
+	q.CancelCurrent()
+	select {
+	case id := <-completedCh:
+		if id != "q_sec2" {
+			t.Fatalf("expected q_sec2 to complete after skipping q_sec1, got %s", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for q_sec2 completion after CancelCurrent")
+	}
+
+	waitQueueCondition(t, "queue idle after current canceled and next completed", func() bool {
+		p := q.Progress(c.ID)
+		return !p.Running && !p.Paused && p.Queued == 0 && p.Completed == 1
+	})
+	skipped, err := st.GetNode(ctx, "q_sec1")
+	if err != nil {
+		t.Fatalf("get skipped node: %v", err)
+	}
+	if skipped.GenStatus != model.GenStatusIdle {
+		t.Fatalf("canceled node must return to idle (not stay queued/generating), got %s", skipped.GenStatus)
+	}
+	if skipped.ContentMD != "" {
+		t.Fatalf("canceled node must not save partial content, got %q", skipped.ContentMD)
+	}
+	done, err := st.GetNode(ctx, "q_sec2")
+	if err != nil {
+		t.Fatalf("get completed node: %v", err)
+	}
+	if done.GenStatus != model.GenStatusDone {
+		t.Fatalf("expected queued follower to finish, got %s", done.GenStatus)
+	}
+}
+
+func TestCancelCourseClearsActivePendingAndPausedState(t *testing.T) {
+	st, c := setupQueueControlCourse(t)
+	ctx := context.Background()
+
+	firstStarted := make(chan struct{})
+	var firstOnce sync.Once
+	stoppedCh := make(chan curriculum.Event, 2)
+	var mu sync.Mutex
+	starts := map[string]int{}
+
+	eng := &mockEngine{
+		id: "mock:cancel-all",
+		streamFn: func(ctx context.Context, req ai.ChatRequest, onChunk func(ai.Chunk)) error {
+			mu.Lock()
+			starts[req.NodeID]++
+			mu.Unlock()
+			firstOnce.Do(func() { close(firstStarted) })
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+
+	q := curriculum.NewQueue(st, func() ai.Engine { return eng }, curriculum.WithOnEvent(func(ev curriculum.Event) {
+		if ev.Kind == curriculum.EventStopped {
+			stoppedCh <- ev
+		}
+	}))
+	defer q.Close()
+
+	if err := q.Enqueue(ctx, c.ID, []string{"q_sec1", "q_sec2"}, false); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first section to start")
+	}
+
+	// Pausing first must not prevent CancelCourse from draining everything.
+	q.Pause(c.ID)
+	waitQueueCondition(t, "paused before cancel all", func() bool {
+		p := q.Progress(c.ID)
+		return p.Paused && !p.Running && p.Queued == 2
+	})
+	q.CancelCourse(c.ID)
+	select {
+	case <-stoppedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for EventStopped")
+	}
+	waitQueueCondition(t, "fully canceled progress snapshot", func() bool {
+		p := q.Progress(c.ID)
+		return !p.Running && !p.Paused && p.Queued == 0
+	})
+
+	mu.Lock()
+	sec2Starts := starts["q_sec2"]
+	mu.Unlock()
+	if sec2Starts != 0 {
+		t.Fatalf("pending section must never start after cancel all, got %d starts", sec2Starts)
+	}
+	for _, id := range []string{"q_sec1", "q_sec2"} {
+		n, err := st.GetNode(ctx, id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if n.GenStatus != model.GenStatusIdle {
+			t.Fatalf("expected %s restored to idle after cancel all, got %s", id, n.GenStatus)
+		}
+	}
+}
+
+func TestProgressIgnoresUnbackedQueuedRows(t *testing.T) {
+	st, c := setupQueueControlCourse(t)
+	ctx := context.Background()
+	for _, id := range []string{"q_sec1", "q_sec2"} {
+		if err := st.UpdateNodeGenStatus(ctx, id, model.GenStatusQueued, ""); err != nil {
+			t.Fatalf("mark %s queued: %v", id, err)
+		}
+	}
+	q := curriculum.NewQueue(st, nil)
+	defer q.Close()
+
+	p := q.Progress(c.ID)
+	if p.Running || p.Paused || p.Queued != 0 {
+		t.Fatalf("DB rows left 'queued' without a live queue must not show as running/queued, got %+v", p)
+	}
+}

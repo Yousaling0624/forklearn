@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/store"
 )
@@ -28,6 +29,7 @@ const (
 	EventCompleted   EventKind = "completed"
 	EventFailed      EventKind = "failed"
 	EventCanceled    EventKind = "canceled"
+	EventStopped     EventKind = "stopped"
 	EventPaused      EventKind = "paused"
 	EventResumed     EventKind = "resumed"
 	EventProgress    EventKind = "progress"
@@ -94,8 +96,51 @@ func WithContextLines(n int) QueueOption {
 }
 
 type queueItem struct {
-	courseID string
-	nodeID   string
+	courseID   string
+	nodeID     string
+	prevStatus model.GenStatus
+	prevError  string
+}
+
+type stopMode uint8
+
+const (
+	stopNone stopMode = iota
+	stopPause
+	stopSkip
+	stopCourse
+)
+
+func newQueueItem(courseID string, node model.Node) queueItem {
+	prev := model.GenStatusIdle
+	prevErr := ""
+	switch node.GenStatus {
+	case model.GenStatusDone:
+		prev = model.GenStatusDone
+	case model.GenStatusFailed:
+		prev = model.GenStatusFailed
+		prevErr = node.GenError
+	}
+	return queueItem{
+		courseID:   courseID,
+		nodeID:     node.ID,
+		prevStatus: prev,
+		prevError:  prevErr,
+	}
+}
+
+func (it queueItem) restoreStatus() model.GenStatus {
+	if it.prevStatus == model.GenStatusDone || it.prevStatus == model.GenStatusFailed {
+		return it.prevStatus
+	}
+	return model.GenStatusIdle
+}
+
+func (it queueItem) restoreError() string {
+	if it.restoreStatus() == model.GenStatusFailed {
+		return it.prevError
+	}
+	return ""
 }
 
 // Queue manages background AI lecture generation with priority preemption (Promote),
@@ -116,6 +161,7 @@ type Queue struct {
 	activeItem   queueItem
 	activeTitle  string
 	activeCancel context.CancelFunc
+	activeStop   stopMode
 	running      bool
 	wakeCh       chan struct{}
 	wg           sync.WaitGroup
@@ -150,9 +196,11 @@ func (q *Queue) SetOnEvent(fn func(Event)) {
 func (q *Queue) RebindStore(st *store.Store) {
 	q.mu.Lock()
 	if q.activeCancel != nil {
+		q.activeStop = stopSkip
 		q.activeCancel()
 	}
 	q.pending = nil
+	q.paused = false
 	q.store = st
 	q.mu.Unlock()
 }
@@ -178,6 +226,13 @@ func (q *Queue) Enqueue(ctx context.Context, courseID string, nodeIDs []string, 
 		return errors.New("lecture queue is closed")
 	}
 	st := q.store
+	alreadyScheduled := make(map[string]bool, len(q.pending)+1)
+	if q.activeItem.nodeID != "" {
+		alreadyScheduled[q.activeItem.nodeID] = true
+	}
+	for _, it := range q.pending {
+		alreadyScheduled[it.nodeID] = true
+	}
 	q.mu.Unlock()
 	if st == nil {
 		return errors.New("queue store is nil")
@@ -204,10 +259,13 @@ func (q *Queue) Enqueue(ctx context.Context, courseID string, nodeIDs []string, 
 		if !force && n.GenStatus == model.GenStatusDone {
 			continue
 		}
+		if alreadyScheduled[n.ID] {
+			continue
+		}
 		if err := st.UpdateNodeGenStatus(ctx, n.ID, model.GenStatusQueued, ""); err != nil {
 			return err
 		}
-		toAdd = append(toAdd, queueItem{courseID: courseID, nodeID: n.ID})
+		toAdd = append(toAdd, newQueueItem(courseID, n))
 	}
 
 	q.mu.Lock()
@@ -295,19 +353,64 @@ func (q *Queue) RegenerateNode(ctx context.Context, courseID, nodeID string) err
 		return err
 	}
 	if !IsLectureTarget(nodes, nodeID) {
-		return fmt.Errorf("节点 %s 不是可精编的讲义目标（仅支持小节或无子节的叶章节）", nodeID)
+		return errors.New(i18n.Tf("节点 %s 不是可精编的讲义目标（仅支持小节或无子节的叶章节）", nodeID))
 	}
-	if err := st.UpdateNodeGenStatus(ctx, nodeID, model.GenStatusQueued, ""); err != nil {
-		return err
+	var node model.Node
+	for _, n := range nodes {
+		if n.ID == nodeID {
+			node = n
+			break
+		}
 	}
 
 	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return errors.New("lecture queue is closed")
+	}
 	q.paused = false
-	if q.activeItem.nodeID != nodeID {
-		if idx := q.indexOfLocked(nodeID); idx >= 0 {
-			q.pending = append(q.pending[:idx], q.pending[idx+1:]...)
-		}
-		q.pending = append([]queueItem{{courseID: courseID, nodeID: nodeID}}, q.pending...)
+	if q.activeItem.nodeID == nodeID {
+		q.ensureWorkerLocked()
+		q.signalLocked()
+		q.mu.Unlock()
+		q.emit(Event{
+			Kind:     EventQueued,
+			CourseID: courseID,
+			NodeID:   nodeID,
+			Progress: q.Progress(courseID),
+		})
+		return nil
+	}
+	if idx := q.indexOfLocked(nodeID); idx >= 0 {
+		item := q.pending[idx]
+		q.pending = append(q.pending[:idx], q.pending[idx+1:]...)
+		q.pending = append([]queueItem{item}, q.pending...)
+		q.ensureWorkerLocked()
+		q.signalLocked()
+		q.mu.Unlock()
+		q.emit(Event{
+			Kind:     EventQueued,
+			CourseID: courseID,
+			NodeID:   nodeID,
+			Progress: q.Progress(courseID),
+		})
+		return nil
+	}
+	q.mu.Unlock()
+
+	if err := st.UpdateNodeGenStatus(ctx, nodeID, model.GenStatusQueued, ""); err != nil {
+		return err
+	}
+	item := newQueueItem(courseID, node)
+
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return errors.New("lecture queue is closed")
+	}
+	q.paused = false
+	if q.activeItem.nodeID != nodeID && q.indexOfLocked(nodeID) < 0 {
+		q.pending = append([]queueItem{item}, q.pending...)
 	}
 	q.ensureWorkerLocked()
 	q.signalLocked()
@@ -373,6 +476,7 @@ func (q *Queue) Promote(nodeID string) bool {
 	if err != nil || !IsLectureTarget(nodes, node.ID) {
 		return false
 	}
+	item := newQueueItem(node.CourseID, *node)
 	_ = st.UpdateNodeGenStatus(ctx, node.ID, model.GenStatusQueued, "")
 
 	q.mu.Lock()
@@ -387,7 +491,7 @@ func (q *Queue) Promote(nodeID string) bool {
 			q.pending[0] = item
 		}
 	} else {
-		q.pending = append([]queueItem{{courseID: node.CourseID, nodeID: node.ID}}, q.pending...)
+		q.pending = append([]queueItem{item}, q.pending...)
 	}
 	q.ensureWorkerLocked()
 	q.signalLocked()
@@ -402,10 +506,22 @@ func (q *Queue) Promote(nodeID string) bool {
 	return true
 }
 
-// Pause pauses scheduling subsequent queued nodes until Resume is called.
+// Pause immediately stops the active generation and holds the remaining queue until Resume is called.
+// The interrupted node is put back at the front of the queue so Resume continues from it.
 func (q *Queue) Pause(courseID string) {
 	q.mu.Lock()
+	if q.activeItem.nodeID == "" && len(q.pending) == 0 {
+		q.mu.Unlock()
+		return
+	}
 	q.paused = true
+	var cancel context.CancelFunc
+	if q.activeItem.nodeID != "" && q.activeCancel != nil {
+		if q.activeStop == stopNone || q.activeStop == stopPause {
+			q.activeStop = stopPause
+			cancel = q.activeCancel
+		}
+	}
 	if courseID == "" {
 		courseID = q.activeItem.courseID
 	}
@@ -414,6 +530,9 @@ func (q *Queue) Pause(courseID string) {
 	}
 	q.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	q.emit(Event{
 		Kind:     EventPaused,
 		CourseID: courseID,
@@ -444,40 +563,64 @@ func (q *Queue) Resume(courseID string) {
 	})
 }
 
-// CancelCurrent cancels the currently generating node (if any) without overwriting its saved content_md.
+// CancelCurrent cancels the currently generating node (if any) and skips it. The node is restored
+// to its pre-queue status (done/failed/idle) without overwriting its saved content_md, and the
+// worker continues with the remaining pending nodes.
 func (q *Queue) CancelCurrent() {
 	q.mu.Lock()
+	if q.activeItem.nodeID == "" || q.activeCancel == nil {
+		q.mu.Unlock()
+		return
+	}
+	q.activeStop = stopSkip
 	cancel := q.activeCancel
 	q.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	cancel()
 }
 
-// CancelCourse drops all pending items for courseID and cancels the active item if it belongs to courseID.
+// CancelCourse stops the whole lecture run for courseID: it drops all pending items, cancels the
+// active item if it belongs to the course, and restores every dropped node to its pre-queue status.
 func (q *Queue) CancelCourse(courseID string) {
 	q.mu.Lock()
+	var removed []queueItem
 	var kept []queueItem
 	for _, it := range q.pending {
-		if it.courseID != courseID {
+		if courseID == "" || it.courseID == courseID {
+			removed = append(removed, it)
+		} else {
 			kept = append(kept, it)
 		}
 	}
 	q.pending = kept
 	var cancel context.CancelFunc
-	if q.activeItem.courseID == courseID {
+	stoppedActive := false
+	if q.activeItem.nodeID != "" && (courseID == "" || q.activeItem.courseID == courseID) {
+		q.activeStop = stopCourse
 		cancel = q.activeCancel
+		stoppedActive = true
 	}
+	activeOtherRemains := q.activeItem.nodeID != "" && !stoppedActive
+	if len(q.pending) == 0 && !activeOtherRemains {
+		q.paused = false
+	}
+	st := q.store
 	q.mu.Unlock()
 
+	if st != nil {
+		for _, it := range removed {
+			_ = st.UpdateNodeGenStatus(context.Background(), it.nodeID, it.restoreStatus(), it.restoreError())
+		}
+	}
 	if cancel != nil {
 		cancel()
 	}
-	q.emit(Event{
-		Kind:     EventProgress,
-		CourseID: courseID,
-		Progress: q.Progress(courseID),
-	})
+	if !stoppedActive {
+		q.emit(Event{
+			Kind:     EventStopped,
+			CourseID: courseID,
+			Progress: q.Progress(courseID),
+		})
+	}
 }
 
 // Close cleanly stops the worker goroutine, cancels any in-flight generation, and waits for exit.
@@ -490,6 +633,9 @@ func (q *Queue) Close() {
 	q.closed = true
 	q.pending = nil
 	cancel := q.activeCancel
+	if q.activeItem.nodeID != "" {
+		q.activeStop = stopSkip
+	}
 	q.signalLocked()
 	q.mu.Unlock()
 
@@ -539,8 +685,6 @@ func (q *Queue) Progress(courseID string) ProgressSnapshot {
 			snap.Completed++
 		case model.GenStatusFailed:
 			snap.Failed++
-		case model.GenStatusQueued:
-			snap.Queued++
 		case model.GenStatusGenerating:
 			if !snap.Running {
 				snap.Running = true
@@ -549,11 +693,14 @@ func (q *Queue) Progress(courseID string) ProgressSnapshot {
 			}
 		}
 	}
-	if pendingCount > snap.Queued {
-		snap.Queued = pendingCount
-	}
+	// Only nodes actually held in the in-memory queue count as queued. DB rows can stay in
+	// 'queued' from an outline plan or a previous session without a live worker.
+	snap.Queued = pendingCount
 	if !snap.Running && pendingCount > 0 && !paused {
 		snap.Running = true
+	}
+	if snap.Paused && !snap.Running && snap.Queued == 0 {
+		snap.Paused = false
 	}
 
 	if snap.Total > 0 {
@@ -565,19 +712,19 @@ func (q *Queue) Progress(courseID string) ProgressSnapshot {
 
 	switch {
 	case snap.Total == 0:
-		snap.StatusText = "当前课程暂无可精编章节"
+		snap.StatusText = i18n.T("当前课程暂无可精编章节")
 	case snap.Paused && (snap.Running || snap.Queued > 0):
-		snap.StatusText = fmt.Sprintf("精讲已暂停 %d/%d", snap.Completed, snap.Total)
+		snap.StatusText = i18n.Tf("精讲已暂停 %d/%d", snap.Completed, snap.Total)
 	case snap.Running && snap.CurrentTitle != "":
-		snap.StatusText = fmt.Sprintf("精讲进度 %d/%d · 正在精编：%s", snap.Completed, snap.Total, snap.CurrentTitle)
+		snap.StatusText = i18n.Tf("精讲进度 %d/%d · 正在精编：%s", snap.Completed, snap.Total, snap.CurrentTitle)
 	case snap.Running || snap.Queued > 0:
-		snap.StatusText = fmt.Sprintf("精讲进度 %d/%d · 排队中 %d 节", snap.Completed, snap.Total, snap.Queued)
+		snap.StatusText = i18n.Tf("精讲进度 %d/%d · 排队中 %d 节", snap.Completed, snap.Total, snap.Queued)
 	case snap.Completed == snap.Total:
-		snap.StatusText = fmt.Sprintf("精讲已完成 %d/%d", snap.Completed, snap.Total)
+		snap.StatusText = i18n.Tf("精讲已完成 %d/%d", snap.Completed, snap.Total)
 	case snap.Failed > 0:
-		snap.StatusText = fmt.Sprintf("精讲进度 %d/%d（失败 %d 节）", snap.Completed, snap.Total, snap.Failed)
+		snap.StatusText = i18n.Tf("精讲进度 %d/%d（失败 %d 节）", snap.Completed, snap.Total, snap.Failed)
 	default:
-		snap.StatusText = fmt.Sprintf("精讲进度 %d/%d", snap.Completed, snap.Total)
+		snap.StatusText = i18n.Tf("精讲进度 %d/%d", snap.Completed, snap.Total)
 	}
 	return snap
 }
@@ -632,6 +779,7 @@ func (q *Queue) workerLoop() {
 		q.activeItem = item
 		q.activeTitle = ""
 		q.activeCancel = cancel
+		q.activeStop = stopNone
 		q.mu.Unlock()
 
 		q.processNode(nodeCtx, item)
@@ -641,6 +789,10 @@ func (q *Queue) workerLoop() {
 		q.activeItem = queueItem{}
 		q.activeTitle = ""
 		q.activeCancel = nil
+		q.activeStop = stopNone
+		if q.paused && len(q.pending) == 0 {
+			q.paused = false
+		}
 		q.mu.Unlock()
 	}
 }
@@ -672,7 +824,6 @@ func (q *Queue) processNode(nodeCtx context.Context, item queueItem) {
 	q.activeTitle = node.Title
 	q.mu.Unlock()
 
-	prevStatus := node.GenStatus
 	materialsDir := st.CourseMaterialsDir(course.DirName)
 	sourcePath := filepath.Join(materialsDir, "source.md")
 	var sourceMD string
@@ -701,7 +852,7 @@ func (q *Queue) processNode(nodeCtx context.Context, item queueItem) {
 		eng = resolver()
 	}
 	if eng == nil {
-		errMsg := "当前未配置可用在线 AI 引擎，请在顶栏或设置中配置本地 CLI 或自定义模型源后再生成精讲"
+		errMsg := i18n.T("当前未配置可用在线 AI 引擎，请在顶栏或设置中配置本地 CLI 或自定义模型源后再生成精讲")
 		_ = st.UpdateNodeGenStatus(bgCtx, node.ID, model.GenStatusFailed, errMsg)
 		q.clearActive()
 		q.emit(Event{
@@ -730,7 +881,7 @@ func (q *Queue) processNode(nodeCtx context.Context, item queueItem) {
 		CourseID:        node.CourseID,
 		NodeID:          node.ID,
 		MaterialsDir:    materialsDir,
-		SystemPrompt:    lectureSystemPrompt,
+		SystemPrompt:    lectureSystemPromptText(),
 		Prompt:          buildLecturePrompt(*course, *node, slice),
 		DisableFallback: true,
 		// The lecture prompt already embeds all textbook excerpts; disable CLI workspace tools so
@@ -792,7 +943,7 @@ func (q *Queue) processNode(nodeCtx context.Context, item queueItem) {
 		if streamErr == nil {
 			finalMD := strings.TrimSpace(buf.String())
 			if finalMD == "" {
-				streamErr = errors.New("AI 引擎返回了空白讲义内容")
+				streamErr = errors.New(i18n.T("AI 引擎返回了空白讲义内容"))
 			} else if IsBinaryOrCorruptText(finalMD) {
 				streamErr = ErrBinarySourceData
 			} else {
@@ -855,23 +1006,49 @@ func (q *Queue) processNode(nodeCtx context.Context, item queueItem) {
 
 	// Handle cancellation vs failure without overwriting existing content_md.
 	if nodeCtx.Err() != nil || errors.Is(lastErr, context.Canceled) {
-		restoredStatus := model.GenStatusQueued
-		if prevStatus == model.GenStatusDone {
-			restoredStatus = model.GenStatusDone
+		switch q.activeStopMode() {
+		case stopPause:
+			// Keep the interrupted node at the head of the queue so Resume continues from it.
+			_ = st.UpdateNodeGenStatus(bgCtx, node.ID, model.GenStatusQueued, "")
+			q.requeuePausedItem(item)
+			q.clearActive()
+			kind := EventPaused
+			if !q.isPaused() {
+				kind = EventProgress
+			}
+			q.emit(Event{
+				Kind:      kind,
+				CourseID:  node.CourseID,
+				NodeID:    node.ID,
+				NodeTitle: node.Title,
+				Progress:  q.Progress(node.CourseID),
+			})
+		case stopCourse:
+			_ = st.UpdateNodeGenStatus(bgCtx, node.ID, item.restoreStatus(), item.restoreError())
+			q.clearActive()
+			q.emit(Event{
+				Kind:      EventStopped,
+				CourseID:  node.CourseID,
+				NodeID:    node.ID,
+				NodeTitle: node.Title,
+				Progress:  q.Progress(node.CourseID),
+			})
+		default:
+			// "取消当前" skips the node and restores its pre-queue status (done/failed/idle).
+			_ = st.UpdateNodeGenStatus(bgCtx, node.ID, item.restoreStatus(), item.restoreError())
+			q.clearActive()
+			q.emit(Event{
+				Kind:      EventCanceled,
+				CourseID:  node.CourseID,
+				NodeID:    node.ID,
+				NodeTitle: node.Title,
+				Progress:  q.Progress(node.CourseID),
+			})
 		}
-		_ = st.UpdateNodeGenStatus(bgCtx, node.ID, restoredStatus, "")
-		q.clearActive()
-		q.emit(Event{
-			Kind:      EventCanceled,
-			CourseID:  node.CourseID,
-			NodeID:    node.ID,
-			NodeTitle: node.Title,
-			Progress:  q.Progress(node.CourseID),
-		})
 		return
 	}
 
-	errText := "精讲生成失败"
+	errText := i18n.T("精讲生成失败")
 	if lastErr != nil {
 		errText = lastErr.Error()
 	}
@@ -892,7 +1069,29 @@ func (q *Queue) clearActive() {
 	q.activeItem = queueItem{}
 	q.activeTitle = ""
 	q.activeCancel = nil
+	q.activeStop = stopNone
 	q.mu.Unlock()
+}
+
+func (q *Queue) activeStopMode() stopMode {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.activeStop
+}
+
+func (q *Queue) isPaused() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.paused
+}
+
+func (q *Queue) requeuePausedItem(item queueItem) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || q.indexOfLocked(item.nodeID) >= 0 {
+		return
+	}
+	q.pending = append([]queueItem{item}, q.pending...)
 }
 
 func (q *Queue) emit(ev Event) {
@@ -916,40 +1115,42 @@ func isRateLimitError(err error) bool {
 		strings.Contains(msg, "quota exceeded")
 }
 
-const lectureSystemPrompt = `你是 ForkLearn 资深课程讲义精编专家。
+func lectureSystemPromptText() string {
+	return i18n.T(`你是 ForkLearn 资深课程讲义精编专家。
 请根据提供的原始教材片段（含相邻上下文防截断参考），清洗 PDF 硬断行、残缺符号、破碎表格与 OCR 噪声，重写为结构清晰、逻辑严谨、适合自学的规范 Markdown + LaTeX 精编讲义。
 格式要求：
 1. 使用规范的 GFM Markdown 标题层级、要点列表、表格与代码块。
 2. 数学公式使用标准 LaTeX：行内公式用 $...$，独立公式块用 $$...$$。
 3. 忠实保留教材的核心定义、定理推导与示例，不捏造原文不存在的结论；若有必要可补充直觉解释与学习提示。
-4. 直接输出精编后的 Markdown 讲义正文，不要包裹在额外的 Markdown 代码围栏中。`
+4. 直接输出精编后的 Markdown 讲义正文，不要包裹在额外的 Markdown 代码围栏中。`)
+}
 
 func buildLecturePrompt(course model.Course, node model.Node, slice SourceSlice) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "课程：《%s》\n", course.Title)
-	fmt.Fprintf(&b, "当前节点：%s（类型：%s）\n", node.Title, node.Kind)
+	b.WriteString(i18n.Tf("课程：《%s》\n", course.Title))
+	b.WriteString(i18n.Tf("当前节点：%s（类型：%s）\n", node.Title, node.Kind))
 	if strings.TrimSpace(node.Summary) != "" {
-		fmt.Fprintf(&b, "节点摘要：%s\n", strings.TrimSpace(node.Summary))
+		b.WriteString(i18n.Tf("节点摘要：%s\n", strings.TrimSpace(node.Summary)))
 	}
 	if objs := parseObjectives(node.ObjectivesJSON); len(objs) > 0 {
-		b.WriteString("学习目标：\n")
+		b.WriteString(i18n.T("学习目标：\n"))
 		for _, o := range objs {
 			fmt.Fprintf(&b, "- %s\n", o)
 		}
 	}
 	if slice.StartLine > 0 && slice.EndLine >= slice.StartLine {
-		fmt.Fprintf(&b, "原文行号范围：source.md L%d–L%d\n", slice.StartLine, slice.EndLine)
+		b.WriteString(i18n.Tf("原文行号范围：source.md L%d–L%d\n", slice.StartLine, slice.EndLine))
 	}
 	if slice.PrevContext != "" {
-		b.WriteString("\n### 前文衔接参考（仅防截断参考，无需重复展开）\n")
+		b.WriteString(i18n.T("\n### 前文衔接参考（仅防截断参考，无需重复展开）\n"))
 		b.WriteString(slice.PrevContext)
 		b.WriteString("\n")
 	}
-	b.WriteString("\n### 本节原始教材片段（请精编为完整讲义）\n")
+	b.WriteString(i18n.T("\n### 本节原始教材片段（请精编为完整讲义）\n"))
 	b.WriteString(slice.PrimaryText)
 	b.WriteString("\n")
 	if slice.NextContext != "" {
-		b.WriteString("\n### 后文衔接参考（仅防截断参考，无需重复展开）\n")
+		b.WriteString(i18n.T("\n### 后文衔接参考（仅防截断参考，无需重复展开）\n"))
 		b.WriteString(slice.NextContext)
 		b.WriteString("\n")
 	}

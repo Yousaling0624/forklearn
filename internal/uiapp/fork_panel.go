@@ -3,11 +3,11 @@ package uiapp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/store"
 	"forklearn/internal/tree"
@@ -85,7 +85,7 @@ func (a *App) OpenNewForkModal(parentID, originType, originRefID, quote string) 
 		parentID = a.ActiveNodeID.Peek()
 	}
 	if strings.TrimSpace(parentID) == "" {
-		a.ErrorMessage.Set("请先选择一个学习节点再新建分支")
+		a.ErrorMessage.Set(i18n.T("请先选择一个学习节点再新建分支"))
 		return
 	}
 	if strings.TrimSpace(originRefID) == "" {
@@ -116,7 +116,7 @@ func (a *App) OpenNewForkModal(parentID, originType, originRefID, quote string) 
 func (a *App) SubmitNewForkModal() {
 	parentID := strings.TrimSpace(a.ForkModalParentID.Peek())
 	if parentID == "" {
-		a.ForkModalError.Set("缺少来源父节点")
+		a.ForkModalError.Set(i18n.T("缺少来源父节点"))
 		return
 	}
 	title := strings.TrimSpace(a.ForkModalTitle.Peek())
@@ -126,16 +126,16 @@ func (a *App) SubmitNewForkModal() {
 	originRefID := strings.TrimSpace(a.ForkModalOriginRefID.Peek())
 
 	if title == "" && question == "" {
-		a.ForkModalError.Set("请填写分支标题或首轮追问")
+		a.ForkModalError.Set(i18n.T("请填写分支标题或首轮追问"))
 		return
 	}
 	if title == "" {
 		if question != "" {
 			title = truncateRunes(question, 22)
 		} else if p := a.findNodeByIDPeek(parentID); p != nil {
-			title = fmt.Sprintf("追问：%s", truncateRunes(cleanDisplayTitle(p.Title), 18))
+			title = i18n.Tf("追问：%s", truncateRunes(cleanDisplayTitle(p.Title), 18))
 		} else {
-			title = "新分支"
+			title = i18n.T("新分支")
 		}
 	}
 
@@ -153,7 +153,7 @@ func (a *App) CreateForkAsync(parentID, title, quote, originType, originRefID, i
 		return
 	}
 	a.ErrorMessage.Set("")
-	a.StatusMessage.Set("正在创建追问分支…")
+	a.StatusMessage.Set(i18n.T("正在创建追问分支…"))
 
 	go func() {
 		ctx := context.Background()
@@ -173,7 +173,7 @@ func (a *App) CreateForkAsync(parentID, title, quote, originType, originRefID, i
 		}
 		if err != nil {
 			a.Post(func() {
-				a.ErrorMessage.Set("创建分支失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("创建分支失败：%s", err.Error()))
 			})
 			return
 		}
@@ -197,7 +197,7 @@ func (a *App) CreateForkAsync(parentID, title, quote, originType, originRefID, i
 			a.canvasSizeMu.Unlock()
 			a.ViewMode.Set(ViewModeStudy)
 			a.SelectNode(created.ID)
-			a.StatusMessage.Set("已创建分支：" + cleanDisplayTitle(created.Title))
+			a.StatusMessage.Set(i18n.Tf("已创建分支：%s", cleanDisplayTitle(created.Title)))
 			if q := strings.TrimSpace(initialQuestion); q != "" {
 				a.SendForkMessageForNode(created.ID, q)
 			}
@@ -238,7 +238,7 @@ func (a *App) loadForkMessagesAsync(nodeID string) {
 				return
 			}
 			if err != nil {
-				a.ErrorMessage.Set("加载分支对话失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("加载分支对话失败：%s", err.Error()))
 				return
 			}
 			a.ForkMessages.Set(msgs)
@@ -266,7 +266,7 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 	}
 	node := a.findNodeByIDPeek(nodeID)
 	if node == nil || node.Kind != model.NodeKindFork {
-		a.ErrorMessage.Set("仅支持在分支节点中发送追问")
+		a.ErrorMessage.Set(i18n.T("仅支持在分支节点中发送追问"))
 		return
 	}
 	st := a.Store()
@@ -287,7 +287,7 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 	a.ForkStreamPreview.Set("")
 	a.ForkStreamDone.Set(false)
 	a.ForkStreamEngine.Set("")
-	a.StatusMessage.Set("导师正在思考…")
+	a.StatusMessage.Set(i18n.T("导师正在思考…"))
 
 	go func() {
 		defer func() {
@@ -314,7 +314,7 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 				}
 				a.ForkStreaming.Set(false)
 				a.ForkStreamDone.Set(true)
-				a.ErrorMessage.Set("保存追问消息失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("保存追问消息失败：%s", err.Error()))
 			})
 			return
 		}
@@ -361,7 +361,7 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 			})
 		}
 
-		systemPrompt := "你是 ForkLearn 专属课程导师。请结合祖先课程上下文、引用片段与当前分支对话历史，用清晰、准确、结构化的中文回答学生追问，必要时给出公式、代码或类比。"
+		systemPrompt := i18n.T("你是 ForkLearn 专属课程导师。请结合祖先课程上下文、引用片段与当前分支对话历史，用清晰、准确、结构化的中文回答学生追问，必要时给出公式、代码或类比。")
 		var streamErr error
 
 		if a.forkChatEngine != nil {
@@ -382,7 +382,7 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 		} else {
 			mgr := a.AIManager()
 			if mgr == nil {
-				streamErr = errors.New("AI 管理器未初始化")
+				streamErr = errors.New(i18n.T("AI 管理器未初始化"))
 			} else {
 				req := ai.ChatRequest{
 					CourseID:     node.CourseID,
@@ -401,7 +401,7 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 				a.ForkStreaming.Set(false)
 				a.ForkStreamDone.Set(true)
 				a.ForkStreamPreview.Set("")
-				a.StatusMessage.Set("已停止本次分支生成")
+				a.StatusMessage.Set(i18n.T("已停止本次分支生成"))
 			})
 			return
 		}
@@ -415,7 +415,7 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 				a.ForkStreaming.Set(false)
 				a.ForkStreamDone.Set(true)
 				a.ForkStreamPreview.Set("")
-				a.ErrorMessage.Set("分支对话生成失败：" + streamErr.Error())
+				a.ErrorMessage.Set(i18n.Tf("分支对话生成失败：%s", streamErr.Error()))
 			})
 			return
 		}
@@ -438,7 +438,7 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 					}
 					a.ForkStreaming.Set(false)
 					a.ForkStreamDone.Set(true)
-					a.ErrorMessage.Set("保存导师回复失败：" + err.Error())
+					a.ErrorMessage.Set(i18n.Tf("保存导师回复失败：%s", err.Error()))
 				})
 				return
 			}
@@ -457,9 +457,9 @@ func (a *App) SendForkMessageForNode(nodeID, text string) {
 			a.ForkStreamPreview.Set("")
 			a.ForkStreamEngine.Set(usedLabel)
 			if usedLabel != "" {
-				a.StatusMessage.Set("分支回复已完成（" + usedLabel + "）")
+				a.StatusMessage.Set(i18n.Tf("分支回复已完成（%s）", usedLabel))
 			} else {
-				a.StatusMessage.Set("分支回复已完成")
+				a.StatusMessage.Set(i18n.T("分支回复已完成"))
 			}
 		})
 	}()
@@ -473,12 +473,12 @@ func (a *App) JumpToTrunkAncestor(nodeID string) {
 	nodes := a.Nodes.Peek()
 	trunkID := tree.ResolveTrunkAncestorID(nodes, nodeID)
 	if trunkID == "" {
-		a.ErrorMessage.Set("未找到对应的主干祖先节点")
+		a.ErrorMessage.Set(i18n.T("未找到对应的主干祖先节点"))
 		return
 	}
 	a.SelectNode(trunkID)
 	if target := a.findNodeByIDPeek(trunkID); target != nil {
-		a.StatusMessage.Set("已回溯主干：" + cleanDisplayTitle(target.Title))
+		a.StatusMessage.Set(i18n.Tf("已回溯主干：%s", cleanDisplayTitle(target.Title)))
 	}
 }
 
@@ -506,7 +506,7 @@ func (a *App) JumpToForkOrigin(nodeID string) {
 		a.OpenQuizPanel()
 	}
 	if target := a.findNodeByIDPeek(targetID); target != nil {
-		a.StatusMessage.Set("已跳转到来源：" + cleanDisplayTitle(target.Title))
+		a.StatusMessage.Set(i18n.Tf("已跳转到来源：%s", cleanDisplayTitle(target.Title)))
 	}
 }
 
@@ -524,12 +524,12 @@ func (a *App) DeleteActiveForkSubtree() {
 			subCount++
 		}
 	}
-	body := fmt.Sprintf("确定删除分支「%s」吗？", cleanDisplayTitle(n.Title))
+	body := i18n.Tf("确定删除分支「%s」吗？", cleanDisplayTitle(n.Title))
 	if subCount > 0 {
-		body += fmt.Sprintf("它下面还有 %d 个子分支，会一并删除。", subCount)
+		body += i18n.Tf("它下面还有 %d 个子分支，会一并删除。", subCount)
 	}
-	body += "此操作不可撤销。"
-	a.ShowConfirm("删除分支", body, "确认删除", true, func() {
+	body += i18n.T("此操作不可撤销。")
+	a.ShowConfirm(i18n.T("删除分支"), body, i18n.T("确认删除"), true, func() {
 		a.DeleteForkSubtreeAsync(nodeID)
 	})
 }
@@ -542,7 +542,7 @@ func (a *App) DeleteForkSubtreeAsync(nodeID string) {
 		return
 	}
 	if n.Kind != model.NodeKindFork {
-		a.ErrorMessage.Set("仅支持删除追问分支节点，主干课程节点不可删除")
+		a.ErrorMessage.Set(i18n.T("仅支持删除追问分支节点，主干课程节点不可删除"))
 		return
 	}
 
@@ -562,7 +562,7 @@ func (a *App) DeleteForkSubtreeAsync(nodeID string) {
 		deletedCount, err := st.DeleteForkSubtree(ctx, nodeID)
 		if err != nil {
 			a.Post(func() {
-				a.ErrorMessage.Set("删除分支失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("删除分支失败：%s", err.Error()))
 			})
 			return
 		}
@@ -586,7 +586,7 @@ func (a *App) DeleteForkSubtreeAsync(nodeID string) {
 				}
 				a.SelectNode(nextID)
 			}
-			a.StatusMessage.Set(fmt.Sprintf("已删除分支（共 %d 个节点）", deletedCount))
+			a.StatusMessage.Set(i18n.Tf("已删除分支（共 %d 个节点）", deletedCount))
 		})
 	}()
 }
@@ -607,7 +607,7 @@ func (a *App) SetNodeLearnStatus(nodeID string, status model.LearnStatus) {
 		ctx := context.Background()
 		if err := st.UpdateNodeLearnStatus(ctx, nodeID, status); err != nil {
 			a.Post(func() {
-				a.ErrorMessage.Set("更新学习状态失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("更新学习状态失败：%s", err.Error()))
 			})
 			return
 		}
@@ -619,7 +619,7 @@ func (a *App) SetNodeLearnStatus(nodeID string, status model.LearnStatus) {
 			if listErr == nil {
 				a.Nodes.Set(nodes)
 			}
-			a.StatusMessage.Set("学习状态已更新为：" + learnStatusLabel(status))
+			a.StatusMessage.Set(i18n.Tf("学习状态已更新为：%s", learnStatusLabel(status)))
 		})
 	}()
 }
@@ -700,7 +700,7 @@ func (a *App) renderForkWorkspace() {
 						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 							ui.Text(func() string {
 								n := a.ActiveNode.Get()
-								return fmt.Sprintf("追问分支 · %s", learnStatusLabel(n.LearnStatus))
+								return i18n.Tf("追问分支 · %s", learnStatusLabel(n.LearnStatus))
 							}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary), s.Grow(1))
 
 							a.renderLearnStatusSelector(
@@ -715,14 +715,14 @@ func (a *App) renderForkWorkspace() {
 
 						// Action bar: Nested Fork, O(1) Back to Trunk, Delete Fork Subtree.
 						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-							primaryButton("新建子分支").OnClick(func() {
+							primaryButton(i18n.T("新建子分支")).OnClick(func() {
 								a.OpenNewForkModal(a.ActiveNodeID.Peek(), "node", a.ActiveNodeID.Peek(), "")
 							})
-							ui.Button("回溯主干").Style(btnSecondaryStyle).OnClick(func() {
+							ui.Button(i18n.T("回溯主干")).Style(btnSecondaryStyle).OnClick(func() {
 								a.JumpToTrunkAncestor(a.ActiveNodeID.Peek())
 							})
 							ui.Box().Style(s.Grow(1))
-							ui.Button("删除分支").Style(dangerCompactBtnStyle).OnClick(func() {
+							ui.Button(i18n.T("删除分支")).Style(dangerCompactBtnStyle).OnClick(func() {
 								a.DeleteActiveForkSubtree()
 							})
 						})
@@ -735,14 +735,14 @@ func (a *App) renderForkWorkspace() {
 								ui.Text(func() string {
 									n := a.ActiveNode.Get()
 									nodes := a.Nodes.Get()
-									parentTitle := "未知来源"
+									parentTitle := i18n.T("未知来源")
 									for _, cand := range nodes {
 										if cand.ID == n.ParentID {
 											parentTitle = cand.Title
 											break
 										}
 									}
-									return fmt.Sprintf("来源节点：%s（点击跳转）", cleanDisplayTitle(parentTitle))
+									return i18n.Tf("来源节点：%s（点击跳转）", cleanDisplayTitle(parentTitle))
 								}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextPrimary), s.Grow(1))
 
 								ui.Text(func() string {
@@ -768,8 +768,8 @@ func (a *App) renderForkWorkspace() {
 								return len(a.ForkMessages.Get()) == 0 && !a.ForkStreaming.Get()
 							}, func() {
 								ui.Column().Style(s.Width(s.Fill), s.PaddingY(24), s.Align(s.Center), s.Gap(6)).Children(func() {
-									ui.Text("尚无分支对话").Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
-									ui.Text("在下方输入你的追问，导师会自动携带主干祖先与引用上下文作答。").Style(s.FontSize(12), s.TextColor(macTextSecondary))
+									ui.Text(i18n.T("尚无分支对话")).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
+									ui.Text(i18n.T("在下方输入你的追问，导师会自动携带主干祖先与引用上下文作答。")).Style(s.FontSize(12), s.TextColor(macTextSecondary))
 								})
 							})
 
@@ -777,18 +777,18 @@ func (a *App) renderForkWorkspace() {
 								msg := m
 								if msg.Role == "user" {
 									ui.Column().Style(forkMsgUserStyle).Children(func() {
-										ui.Text("你").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
+										ui.Text(i18n.T("你")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
 										ui.Text(msg.ContentMD).Style(s.FontSize(15), s.TextColor(macTextPrimary), s.LineHeight(1.8))
 									})
 								} else {
 									ui.Column().Style(forkMsgAssistantStyle).Children(func() {
 										ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-											label := "AI 导师"
+											label := i18n.T("AI 导师")
 											if msg.EngineUsed != "" {
-												label = "AI 导师 · " + msg.EngineUsed
+												label = i18n.Tf("AI 导师 · %s", msg.EngineUsed)
 											}
 											ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary), s.Grow(1))
-											ui.Button("从此追问").Style(btnTextStyle).OnClick(func() {
+											ui.Button(i18n.T("从此追问")).Style(btnTextStyle).OnClick(func() {
 												a.OpenNewForkModal(a.ActiveNodeID.Peek(), "message_quote", msg.ID, truncateRunes(msg.ContentMD, 120))
 											})
 										})
@@ -801,12 +801,12 @@ func (a *App) renderForkWorkspace() {
 
 							ui.Show(func() bool { return a.ForkStreaming.Get() }, func() {
 								ui.Column().Style(forkMsgAssistantStyle).Children(func() {
-									ui.Text("AI 导师 · 正在回答…").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
+									ui.Text(i18n.T("AI 导师 · 正在回答…")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary))
 									streamContent := func() string {
 										if txt := a.ForkStreamPreview.Get(); txt != "" {
 											return txt
 										}
-										return "_正在连接 AI 导师…_"
+										return i18n.T("_正在连接 AI 导师…_")
 									}
 									markdown.Stream(streamContent, a.ForkStreamDone.Get, &a.mdOpts)
 								})
@@ -819,7 +819,7 @@ func (a *App) renderForkWorkspace() {
 			// Bottom composer bar.
 			ui.Row().Style(forkComposerStyle).Children(func() {
 				ui.TextInput(a.ForkDraft).
-					Placeholder("继续追问当前分支，Enter 发送…").
+					Placeholder(i18n.T("继续追问当前分支，Enter 发送…")).
 					OnSubmit(func() {
 						if !a.ForkStreaming.Peek() {
 							a.SendForkMessage()
@@ -828,11 +828,11 @@ func (a *App) renderForkWorkspace() {
 					Style(s.Grow(1))
 
 				ui.Show(func() bool { return a.ForkStreaming.Get() }, func() {
-					ui.Button("停止").Style(dangerCompactBtnStyle).OnClick(func() {
+					ui.Button(i18n.T("停止")).Style(dangerCompactBtnStyle).OnClick(func() {
 						a.CancelForkStream()
 					})
 				}, func() {
-					primaryButton("发送").
+					primaryButton(i18n.T("发送")).
 						Disabled(func() bool { return strings.TrimSpace(a.ForkDraft.Get()) == "" }).
 						OnClick(func() {
 							a.SendForkMessage()
@@ -847,11 +847,11 @@ func (a *App) renderForkWorkspace() {
 func (a *App) renderForkDrawer() {
 	ui.Column().Style(forkDrawerStyle).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text("关联分支").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
-			ui.Button("新建分支").Style(treeActionBtnStyle).OnClick(func() {
+			ui.Text(i18n.T("关联分支")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
+			ui.Button(i18n.T("新建分支")).Style(treeActionBtnStyle).OnClick(func() {
 				a.OpenNewForkModal(a.ActiveNodeID.Peek(), "node", a.ActiveNodeID.Peek(), "")
 			})
-			ui.Button("收起").Style(compactBtnStyle).OnClick(func() {
+			ui.Button(i18n.T("收起")).Style(compactBtnStyle).OnClick(func() {
 				a.ForkDrawerOpen.Set(false)
 			})
 		})
@@ -874,8 +874,8 @@ func (a *App) renderForkDrawer() {
 				forks := directForksForNode(a.Nodes.Peek(), activeID)
 				if len(forks) == 0 {
 					ui.Column().Style(s.Width(s.Fill), s.PaddingY(20), s.Gap(6)).Children(func() {
-						ui.Text("本节暂无追问分支").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
-						ui.Text("点击上方「新建分支」可围绕本节难点发起独立对话。").Style(s.FontSize(12), s.TextColor(macTextSecondary))
+						ui.Text(i18n.T("本节暂无追问分支")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(macTextPrimary))
+						ui.Text(i18n.T("点击上方「新建分支」可围绕本节难点发起独立对话。")).Style(s.FontSize(12), s.TextColor(macTextSecondary))
 					})
 					return
 				}
@@ -894,7 +894,7 @@ func (a *App) renderForkDrawer() {
 							}
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 								ui.Text(learnStatusLabel(fk.LearnStatus)).Style(s.FontSize(10), s.TextColor(macTextTertiary), s.Grow(1))
-								ui.Button("删除").Style(dangerCompactBtnStyle).OnClick(func() {
+								ui.Button(i18n.T("删除")).Style(dangerCompactBtnStyle).OnClick(func() {
 									a.SelectNode(fk.ID)
 									a.DeleteActiveForkSubtree()
 								})
@@ -912,8 +912,8 @@ func (a *App) renderNewForkModal() {
 		panel.Style(modalPanelStyle)
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-			ui.Text("新建追问分支").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
-			ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+			ui.Text(i18n.T("新建追问分支")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary), s.Grow(1))
+			ui.Button(i18n.T("关闭")).Style(compactBtnStyle).OnClick(func() {
 				a.ForkModalOpen.Set(false)
 			})
 		})
@@ -922,31 +922,31 @@ func (a *App) renderNewForkModal() {
 			pid := a.ForkModalParentID.Get()
 			for _, n := range a.Nodes.Get() {
 				if n.ID == pid {
-					return "关联节点：" + cleanDisplayTitle(n.Title)
+					return i18n.Tf("关联节点：%s", cleanDisplayTitle(n.Title))
 				}
 			}
-			return "关联当前节点"
+			return i18n.T("关联当前节点")
 		}).Style(s.FontSize(12), s.TextColor(macTextSecondary))
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("分支标题（可选，留空将按问题自动命名）").Style(s.FontSize(12), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("分支标题（可选，留空将按问题自动命名）")).Style(s.FontSize(12), s.TextColor(macTextSecondary))
 			ui.TextInput(a.ForkModalTitle).
-				Placeholder("例如：为什么这里要做近似？").
+				Placeholder(i18n.T("例如：为什么这里要做近似？")).
 				AutoFocus().
 				Style(s.Width(s.Fill))
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("引用原文片段（可选）").Style(s.FontSize(12), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("引用原文片段（可选）")).Style(s.FontSize(12), s.TextColor(macTextSecondary))
 			ui.TextInput(a.ForkModalQuote).
-				Placeholder("粘贴讲义或对话中令你困惑的句子").
+				Placeholder(i18n.T("粘贴讲义或对话中令你困惑的句子")).
 				Style(s.Width(s.Fill))
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text("首轮追问（可选，创建后立即发送）").Style(s.FontSize(12), s.TextColor(macTextSecondary))
+			ui.Text(i18n.T("首轮追问（可选，创建后立即发送）")).Style(s.FontSize(12), s.TextColor(macTextSecondary))
 			ui.TextInput(a.ForkModalQuestion).
-				Placeholder("输入你想让导师深入讲解的问题").
+				Placeholder(i18n.T("输入你想让导师深入讲解的问题")).
 				OnSubmit(func() {
 					a.SubmitNewForkModal()
 				}).
@@ -958,10 +958,10 @@ func (a *App) renderNewForkModal() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.PaddingTop(4)).Children(func() {
-			ui.Button("取消").Style(btnSecondaryStyle).OnClick(func() {
+			ui.Button(i18n.T("取消")).Style(btnSecondaryStyle).OnClick(func() {
 				a.ForkModalOpen.Set(false)
 			})
-			primaryButton("新建分支").OnClick(func() {
+			primaryButton(i18n.T("新建分支")).OnClick(func() {
 				a.SubmitNewForkModal()
 			})
 		})
@@ -971,13 +971,13 @@ func (a *App) renderNewForkModal() {
 func originTypeLabel(t string) string {
 	switch t {
 	case "lesson_quote":
-		return "讲义划词引用"
+		return i18n.T("讲义划词引用")
 	case "message_quote":
-		return "对话追问引用"
+		return i18n.T("对话追问引用")
 	case "exercise":
-		return "习题精讲"
+		return i18n.T("习题精讲")
 	default:
-		return "节点分支"
+		return i18n.T("节点分支")
 	}
 }
 

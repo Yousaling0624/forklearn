@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"forklearn/internal/i18n"
 )
 
 // ToolID identifies an optional isolated Python document conversion tool.
@@ -44,25 +46,25 @@ const (
 	StageFailed        InstallStage = "failed"
 )
 
-// StageLabel returns a concise Chinese display label for an install stage.
+// StageLabel returns a concise localized display label for an install stage.
 func StageLabel(st InstallStage) string {
 	switch st {
 	case StageChecking:
-		return "检查运行环境与磁盘空间"
+		return i18n.T("检查运行环境与磁盘空间")
 	case StageDownloadingUV:
-		return "下载便携版 uv"
+		return i18n.T("下载便携版 uv")
 	case StageInstalling:
-		return "在隔离 Python 环境中安装工具"
+		return i18n.T("在隔离 Python 环境中安装工具")
 	case StageVerifying:
-		return "验证可执行文件"
+		return i18n.T("验证可执行文件")
 	case StageDone:
-		return "安装完成"
+		return i18n.T("安装完成")
 	case StageCanceled:
-		return "已取消安装"
+		return i18n.T("已取消安装")
 	case StageFailed:
-		return "安装失败"
+		return i18n.T("安装失败")
 	default:
-		return "未开始"
+		return i18n.T("未开始")
 	}
 }
 
@@ -240,11 +242,12 @@ func (m *Manager) Install(ctx context.Context, tool ToolID, opts InstallOptions,
 			minFree = defaultMarkItBytes
 		}
 	}
-	emit(InstallProgress{Stage: StageChecking, Percent: 0.05, LastLine: "正在检查剩余磁盘空间…", LogLine: "正在检查剩余磁盘空间…"})
+	checkingLine := i18n.T("正在检查剩余磁盘空间…")
+	emit(InstallProgress{Stage: StageChecking, Percent: 0.05, LastLine: checkingLine, LogLine: checkingLine})
 	if m.DiskFreeFn != nil {
 		freeBytes, err := m.DiskFreeFn(m.runtimeDir)
 		if err == nil && freeBytes < minFree {
-			msg := fmt.Sprintf("磁盘空间不足：可用 %.2f GB，安装 %s 至少需要 %.2f GB",
+			msg := i18n.Tf("磁盘空间不足：可用 %.2f GB，安装 %s 至少需要 %.2f GB",
 				float64(freeBytes)/(1024*1024*1024), tool, float64(minFree)/(1024*1024*1024))
 			emit(InstallProgress{Stage: StageFailed, Percent: 0.05, Error: msg, LastLine: msg, LogLine: msg})
 			return errors.New(msg)
@@ -252,7 +255,8 @@ func (m *Manager) Install(ctx context.Context, tool ToolID, opts InstallOptions,
 	}
 
 	if ctx.Err() != nil {
-		emit(InstallProgress{Stage: StageCanceled, LastLine: "安装已取消", LogLine: "安装已取消"})
+		canceledLine := i18n.T("安装已取消")
+		emit(InstallProgress{Stage: StageCanceled, LastLine: canceledLine, LogLine: canceledLine})
 		return ctx.Err()
 	}
 
@@ -263,7 +267,8 @@ func (m *Manager) Install(ctx context.Context, tool ToolID, opts InstallOptions,
 			emit(InstallProgress{Stage: StageFailed, Error: err.Error(), LastLine: err.Error(), LogLine: err.Error()})
 			return err
 		}
-		emit(InstallProgress{Stage: StageDownloadingUV, Percent: 0.12, LastLine: "正在下载便携版 uv…", LogLine: "正在下载便携版 uv…"})
+		downloadLine := i18n.T("正在下载便携版 uv…")
+		emit(InstallProgress{Stage: StageDownloadingUV, Percent: 0.12, LastLine: downloadLine, LogLine: downloadLine})
 		dlURL := strings.TrimSpace(opts.UVDownloadURL)
 		if dlURL == "" {
 			dlURL = defaultUVDownloadURL(opts.UseChinaMirror)
@@ -277,18 +282,21 @@ func (m *Manager) Install(ctx context.Context, tool ToolID, opts InstallOptions,
 			})
 		}); err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-				emit(InstallProgress{Stage: StageCanceled, LastLine: "下载便携 uv 已取消", LogLine: "下载便携 uv 已取消"})
+				uvCanceled := i18n.T("下载便携 uv 已取消")
+				emit(InstallProgress{Stage: StageCanceled, LastLine: uvCanceled, LogLine: uvCanceled})
 				return context.Canceled
 			}
 			emit(InstallProgress{Stage: StageFailed, Error: err.Error(), LastLine: err.Error(), LogLine: err.Error()})
 			return err
 		}
 	} else {
-		emit(InstallProgress{Stage: StageDownloadingUV, Percent: 0.35, LastLine: "已检测到本地便携 uv：" + uvPath, LogLine: "已检测到本地便携 uv：" + uvPath})
+		foundUV := i18n.T("已检测到本地便携 uv：") + uvPath
+		emit(InstallProgress{Stage: StageDownloadingUV, Percent: 0.35, LastLine: foundUV, LogLine: foundUV})
 	}
 
 	if ctx.Err() != nil {
-		emit(InstallProgress{Stage: StageCanceled, LastLine: "安装已取消", LogLine: "安装已取消"})
+		canceledLine := i18n.T("安装已取消")
+		emit(InstallProgress{Stage: StageCanceled, LastLine: canceledLine, LogLine: canceledLine})
 		return ctx.Err()
 	}
 
@@ -302,7 +310,7 @@ func (m *Manager) Install(ctx context.Context, tool ToolID, opts InstallOptions,
 		args = append(args, "--default-index", chinaPyPIIndex)
 	}
 
-	startMsg := fmt.Sprintf("执行：%s %s", filepath.Base(uvPath), strings.Join(args, " "))
+	startMsg := i18n.Tf("执行：%s %s", filepath.Base(uvPath), strings.Join(args, " "))
 	emit(InstallProgress{Stage: StageInstalling, Percent: 0.38, LastLine: startMsg, LogLine: startMsg})
 
 	currentPct := 0.38
@@ -328,19 +336,21 @@ func (m *Manager) Install(ctx context.Context, tool ToolID, opts InstallOptions,
 	})
 	if runErr != nil {
 		if errors.Is(runErr, context.Canceled) || ctx.Err() != nil {
-			emit(InstallProgress{Stage: StageCanceled, Percent: currentPct, LastLine: "安装已取消", LogLine: "安装已取消"})
+			canceledLine := i18n.T("安装已取消")
+			emit(InstallProgress{Stage: StageCanceled, Percent: currentPct, LastLine: canceledLine, LogLine: canceledLine})
 			return context.Canceled
 		}
-		errMsg := fmt.Sprintf("安装 %s 失败：%v", tool, runErr)
+		errMsg := i18n.Tf("安装 %s 失败：%v", tool, runErr)
 		emit(InstallProgress{Stage: StageFailed, Percent: currentPct, Error: errMsg, LastLine: errMsg, LogLine: errMsg})
 		return errors.New(errMsg)
 	}
 
 	// 4. Verify installed binary.
-	emit(InstallProgress{Stage: StageVerifying, Percent: 0.96, LastLine: "正在验证安装结果…", LogLine: "正在验证安装结果…"})
-	doneMsg := fmt.Sprintf("%s 安装完成", tool)
+	verifyingLine := i18n.T("正在验证安装结果…")
+	emit(InstallProgress{Stage: StageVerifying, Percent: 0.96, LastLine: verifyingLine, LogLine: verifyingLine})
+	doneMsg := i18n.Tf("%s 安装完成", tool)
 	if st := m.CheckStatus(tool); st.Installed {
-		doneMsg = fmt.Sprintf("%s 安装完成：%s", tool, st.ExecutablePath)
+		doneMsg = i18n.Tf("%s 安装完成：%s", tool, st.ExecutablePath)
 	}
 	emit(InstallProgress{Stage: StageDone, Percent: 1.0, LastLine: doneMsg, LogLine: doneMsg})
 	return nil
@@ -358,7 +368,7 @@ func (m *Manager) ConvertDocument(ctx context.Context, tool ToolID, customCmd st
 
 	st := m.CheckStatus(tool)
 	if !st.Installed {
-		return "", fmt.Errorf("未检测到 %s，请先在设置中一键安装", tool)
+		return "", errors.New(i18n.Tf("未检测到 %s，请先在设置中一键安装", tool))
 	}
 
 	switch tool {
@@ -372,14 +382,14 @@ func (m *Manager) ConvertDocument(ctx context.Context, tool ToolID, customCmd st
 		var errBuf bytes.Buffer
 		cmd.Stderr = &errBuf
 		if err := cmd.Run(); err != nil {
-			return "", fmt.Errorf("markitdown 执行失败: %v (%s)", err, strings.TrimSpace(errBuf.String()))
+			return "", errors.New(i18n.Tf("markitdown 执行失败: %v (%s)", err, strings.TrimSpace(errBuf.String())))
 		}
 		if raw, err := os.ReadFile(outFile); err == nil && strings.TrimSpace(string(raw)) != "" {
 			return strings.TrimSpace(string(raw)), nil
 		}
 		md := strings.TrimSpace(outBuf.String())
 		if md == "" {
-			return "", errors.New("markitdown 返回空内容")
+			return "", errors.New(i18n.T("markitdown 返回空内容"))
 		}
 		return md, nil
 
@@ -396,9 +406,9 @@ func (m *Manager) ConvertDocument(ctx context.Context, tool ToolID, customCmd st
 				if isMinerUParseUnsupported(errText) {
 					return m.runMinerULegacy(ctx, st.ExecutablePath, inputPath, outDir)
 				}
-				return "", fmt.Errorf("mineru 执行失败: %v (%s)", pErr, errText)
+				return "", errors.New(i18n.Tf("mineru 执行失败: %v (%s)", pErr, errText))
 			}
-			return "", fmt.Errorf("mineru 本地服务启动失败: %v", err)
+			return "", errors.New(i18n.Tf("mineru 本地服务启动失败: %v", err))
 		}
 		md, errText, err := m.parseWithMinerU(ctx, st.ExecutablePath, inputPath, outDir)
 		if err == nil {
@@ -414,7 +424,7 @@ func (m *Manager) ConvertDocument(ctx context.Context, tool ToolID, customCmd st
 			} else if errors.Is(startErr, errMinerUServerUnsupported) || isMinerUParseUnsupported(startErr.Error()) {
 				return m.runMinerULegacy(ctx, st.ExecutablePath, inputPath, outDir)
 			} else {
-				return "", fmt.Errorf("mineru 本地服务启动失败: %v", startErr)
+				return "", errors.New(i18n.Tf("mineru 本地服务启动失败: %v", startErr))
 			}
 		}
 		// Fall back to legacy `-p <path> -o <dir>` only when the binary does not recognize `parse`.
@@ -422,7 +432,7 @@ func (m *Manager) ConvertDocument(ctx context.Context, tool ToolID, customCmd st
 			strings.Contains(strings.ToLower(filepath.Base(st.ExecutablePath)), "magic-pdf") {
 			return m.runMinerULegacy(ctx, st.ExecutablePath, inputPath, outDir)
 		}
-		return "", fmt.Errorf("mineru 执行失败: %v (%s)", err, errText)
+		return "", errors.New(i18n.Tf("mineru 执行失败: %v (%s)", err, errText))
 
 	default:
 		return "", fmt.Errorf("unsupported converter tool: %s", tool)
@@ -453,7 +463,7 @@ const (
 	mineruParseTotalBudget    = 15 * time.Minute
 )
 
-var errMinerUServerUnsupported = errors.New("当前 MinerU 版本不支持 server 子命令")
+var errMinerUServerUnsupported error = localizedError("当前 MinerU 版本不支持 server 子命令")
 
 // ensureMinerUServerStarted guarantees the local MinerU doclib server is running and ready
 // to accept `mineru parse` requests. It is safe for concurrent callers.
@@ -509,9 +519,9 @@ func (m *Manager) ensureMinerUServerStarted(ctx context.Context, execPath string
 	}
 	detail := strings.TrimSpace(out.String())
 	if detail != "" {
-		return fmt.Errorf("服务启动后未就绪：%s", detail)
+		return errors.New(i18n.Tf("服务启动后未就绪：%s", detail))
 	}
-	return errors.New("服务启动后未就绪")
+	return errors.New(i18n.T("服务启动后未就绪"))
 }
 
 // StartMinerUServer starts the local MinerU doclib server if it is not already running.
@@ -519,13 +529,13 @@ func (m *Manager) ensureMinerUServerStarted(ctx context.Context, execPath string
 func (m *Manager) StartMinerUServer(ctx context.Context) error {
 	st := m.CheckStatus(ToolMinerU)
 	if !st.Installed {
-		return errors.New("未检测到 MinerU，请先在设置中一键安装")
+		return errors.New(i18n.T("未检测到 MinerU，请先在设置中一键安装"))
 	}
 	if err := m.ensureMinerUServerStarted(ctx, st.ExecutablePath); err != nil {
 		if errors.Is(err, errMinerUServerUnsupported) {
-			return errors.New("当前 MinerU 版本无需单独启动本地服务，请直接重新解析")
+			return errors.New(i18n.T("当前 MinerU 版本无需单独启动本地服务，请直接重新解析"))
 		}
-		return fmt.Errorf("MinerU 本地服务启动失败：%v", err)
+		return errors.New(i18n.Tf("MinerU 本地服务启动失败：%v", err))
 	}
 	return nil
 }
@@ -708,7 +718,7 @@ func (m *Manager) runMinerUParse(ctx context.Context, execPath, inputPath, outDi
 				!strings.HasPrefix(outText, "已写入") && !strings.HasPrefix(outText, "Written to") {
 				return outText, "", nil
 			}
-			err = errors.New("mineru 执行完成但未输出 Markdown 内容")
+			err = errors.New(i18n.T("mineru 执行完成但未输出 Markdown 内容"))
 		}
 
 		if ctx.Err() != nil {
@@ -741,7 +751,7 @@ func (m *Manager) runMinerULegacy(ctx context.Context, execPath, inputPath, outD
 	legacyCmd.Stdout = &combined
 	legacyCmd.Stderr = &combined
 	if legErr := legacyCmd.Run(); legErr != nil {
-		return "", fmt.Errorf("mineru 执行失败: %v (%s)", legErr, strings.TrimSpace(combined.String()))
+		return "", errors.New(i18n.Tf("mineru 执行失败: %v (%s)", legErr, strings.TrimSpace(combined.String())))
 	}
 	return findGeneratedMarkdown(outDir)
 }
@@ -766,7 +776,7 @@ func (m *Manager) runCustomCommand(ctx context.Context, customCmd, inputPath, ou
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("自定义解析命令执行失败: %v (%s)", err, strings.TrimSpace(errBuf.String()))
+		return "", errors.New(i18n.Tf("自定义解析命令执行失败: %v (%s)", err, strings.TrimSpace(errBuf.String())))
 	}
 	if raw, err := os.ReadFile(outFile); err == nil && strings.TrimSpace(string(raw)) != "" {
 		return string(raw), nil
@@ -777,7 +787,7 @@ func (m *Manager) runCustomCommand(ctx context.Context, customCmd, inputPath, ou
 	if stdoutMD := strings.TrimSpace(outBuf.String()); stdoutMD != "" {
 		return stdoutMD, nil
 	}
-	return "", errors.New("自定义解析命令未输出 Markdown 内容")
+	return "", errors.New(i18n.T("自定义解析命令未输出 Markdown 内容"))
 }
 
 func findGeneratedMarkdown(dir string) (string, error) {
@@ -796,7 +806,7 @@ func findGeneratedMarkdown(dir string) (string, error) {
 		return nil
 	})
 	if bestPath == "" {
-		return "", errors.New("未在输出目录中找到生成的 Markdown 文件")
+		return "", errors.New(i18n.T("未在输出目录中找到生成的 Markdown 文件"))
 	}
 	raw, err := os.ReadFile(bestPath)
 	if err != nil {
@@ -878,7 +888,7 @@ func (m *Manager) downloadPortableUV(ctx context.Context, dlURL, destPath string
 				if total > 0 {
 					pct = float64(downloaded) / float64(total)
 				}
-				onChunk(pct, fmt.Sprintf("下载 uv 中… %.1f MB", float64(downloaded)/(1024*1024)))
+				onChunk(pct, i18n.Tf("下载 uv 中… %.1f MB", float64(downloaded)/(1024*1024)))
 			}
 		}
 		if rerr != nil {

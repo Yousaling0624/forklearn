@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 )
 
@@ -77,7 +78,7 @@ func (s *Store) CreateForkNode(ctx context.Context, p CreateForkParams) (model.N
 	}
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
-		title = fmt.Sprintf("关于「%s」的追问", parent.Title)
+		title = i18n.Tf("关于「%s」的追问", parent.Title)
 	}
 	originType := strings.TrimSpace(p.OriginType)
 	if originType == "" {

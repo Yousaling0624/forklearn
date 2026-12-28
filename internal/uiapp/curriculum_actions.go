@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"forklearn/internal/curriculum"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 
 	s "github.com/egoist/mygo/style"
@@ -113,7 +114,7 @@ func (a *App) SelectNode(nodeID string) {
 func (a *App) GenerateAllLectures() {
 	courseID := a.ActiveCourseID.Peek()
 	if courseID == "" {
-		a.ErrorMessage.Set("请先选择或创建一门课程")
+		a.ErrorMessage.Set(i18n.T("请先选择或创建一门课程"))
 		return
 	}
 	q := a.LectureQueue()
@@ -123,14 +124,14 @@ func (a *App) GenerateAllLectures() {
 	}
 
 	a.ErrorMessage.Set("")
-	a.StatusMessage.Set("正在将全课章节加入精讲队列…")
+	a.StatusMessage.Set(i18n.T("正在将全课章节加入精讲队列…"))
 
 	go func() {
 		ctx := context.Background()
 		ids, err := q.EnqueueCourseTargets(ctx, courseID, true)
 		if err != nil {
 			a.Post(func() {
-				a.ErrorMessage.Set("启动精讲队列失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("启动精讲队列失败：%s", err.Error()))
 			})
 			return
 		}
@@ -145,9 +146,9 @@ func (a *App) GenerateAllLectures() {
 			}
 			a.LectureProgress.Set(prog)
 			if len(ids) == 0 {
-				a.StatusMessage.Set("当前课程没有可精编的小节或叶章节")
+				a.StatusMessage.Set(i18n.T("当前课程没有可精编的小节或叶章节"))
 			} else {
-				a.StatusMessage.Set(fmt.Sprintf("已将 %d 个目标节点加入精讲队列", len(ids)))
+				a.StatusMessage.Set(i18n.Tf("已将 %d 个目标节点加入精讲队列", len(ids)))
 			}
 		})
 	}()
@@ -172,7 +173,7 @@ func (a *App) RegenerateActiveNode() {
 		ctx := context.Background()
 		if err := q.RegenerateNode(ctx, courseID, node.ID); err != nil {
 			a.Post(func() {
-				a.ErrorMessage.Set("重新生成讲义失败：" + err.Error())
+				a.ErrorMessage.Set(i18n.Tf("重新生成讲义失败：%s", err.Error()))
 			})
 			return
 		}
@@ -186,7 +187,7 @@ func (a *App) RegenerateActiveNode() {
 				a.Nodes.Set(nodes)
 			}
 			a.LectureProgress.Set(prog)
-			a.StatusMessage.Set("已优先插队重新精编：" + cleanDisplayTitle(node.Title))
+			a.StatusMessage.Set(i18n.Tf("已优先插队重新精编：%s", cleanDisplayTitle(node.Title)))
 		})
 	}()
 }
@@ -208,7 +209,7 @@ func (a *App) PlanCourseOutlineAsync() {
 
 	a.OutlinePlanning.Set(true)
 	a.ErrorMessage.Set("")
-	a.StatusMessage.Set("正在分析教材目录骨架并规划课程大纲…")
+	a.StatusMessage.Set(i18n.T("正在分析教材目录骨架并规划课程大纲…"))
 
 	go func() {
 		ctx := context.Background()
@@ -222,9 +223,9 @@ func (a *App) PlanCourseOutlineAsync() {
 				msg := err.Error()
 				switch {
 				case strings.Contains(msg, "二进制或乱码"):
-					a.ErrorMessage.Set("无法重排大纲：教材正文像是二进制或乱码数据，请先重新扫描课程资料或重新导入原始文件后再试。")
+					a.ErrorMessage.Set(i18n.T("无法重排大纲：教材正文像是二进制或乱码数据，请先重新扫描课程资料或重新导入原始文件后再试。"))
 				default:
-					a.ErrorMessage.Set("规划课程大纲失败：" + err.Error())
+					a.ErrorMessage.Set(i18n.Tf("规划课程大纲失败：%s", err.Error()))
 				}
 			})
 			return
@@ -241,11 +242,11 @@ func (a *App) PlanCourseOutlineAsync() {
 			a.Nodes.Set(res.Nodes)
 			a.ActiveNodeID.Set(pickDefaultNodeID(res.Nodes))
 			a.LectureProgress.Set(prog)
-			mode := "本地骨架"
+			mode := i18n.T("本地骨架")
 			if res.UsedAI {
-				mode = "AI 智能规划"
+				mode = i18n.T("AI 智能规划")
 			}
-			a.StatusMessage.Set(fmt.Sprintf("大纲规划完成（%s）：共 %d 个节点，%d 个待精编目标", mode, len(res.Nodes), len(res.TargetNodeIDs)))
+			a.StatusMessage.Set(i18n.Tf("大纲规划完成（%s）：共 %d 个节点，%d 个待精编目标", mode, len(res.Nodes), len(res.TargetNodeIDs)))
 		})
 	}()
 }
@@ -264,13 +265,23 @@ func (a *App) ToggleLecturePause() {
 	}
 }
 
-// CancelCurrentLecture cancels the currently generating node without losing its saved content.
+// CancelCurrentLecture cancels the currently generating node and skips it without losing saved content.
 func (a *App) CancelCurrentLecture() {
 	q := a.LectureQueue()
 	if q == nil {
 		return
 	}
 	go q.CancelCurrent()
+}
+
+// CancelAllLectures stops the whole lecture run for the active course and clears pending nodes.
+func (a *App) CancelAllLectures() {
+	q := a.LectureQueue()
+	if q == nil {
+		return
+	}
+	courseID := a.ActiveCourseID.Peek()
+	go q.CancelCourse(courseID)
 }
 
 // RefreshLectureProgressAsync recalculates LectureProgress for courseID off the UI thread.
@@ -326,7 +337,7 @@ func (a *App) handleCurriculumEvent(ev curriculum.Event) {
 				a.StreamingPreview.Set("")
 				a.StreamingDone.Set(false)
 			}
-			a.StatusMessage.Set(fmt.Sprintf("「%s」触发限流，正在进行第 %d 次指数退避重试…", ev.NodeTitle, ev.Attempt))
+			a.StatusMessage.Set(i18n.Tf("「%s」触发限流，正在进行第 %d 次指数退避重试…", ev.NodeTitle, ev.Attempt))
 
 		case curriculum.EventCompleted:
 			a.patchNodeStatusInSignal(ev.NodeID, model.GenStatusDone, "", true, ev.ContentMD)
@@ -346,17 +357,36 @@ func (a *App) handleCurriculumEvent(ev curriculum.Event) {
 				a.StreamingNodeID.Set("")
 				a.StreamingPreview.Set("")
 			}
-			a.ErrorMessage.Set(fmt.Sprintf("「%s」精讲生成失败：%s", ev.NodeTitle, ev.Error))
+			a.ErrorMessage.Set(i18n.Tf("「%s」精讲生成失败：%s", ev.NodeTitle, ev.Error))
 
 		case curriculum.EventCanceled:
+			a.LectureBannerDone.Set(false)
 			if a.StreamingNodeID.Peek() == ev.NodeID {
 				a.StreamingDone.Set(true)
 				a.StreamingNodeID.Set("")
 				a.StreamingPreview.Set("")
 			}
-			a.StatusMessage.Set("已取消当前节点精讲")
+			a.StatusMessage.Set(i18n.T("已取消当前节点精讲"))
 			if ev.CourseID == activeCourseID {
 				a.reloadActiveCourseNodesAsync(ev.CourseID)
+			}
+
+		case curriculum.EventStopped:
+			a.LectureBannerDone.Set(false)
+			if ev.NodeID == "" {
+				if a.StreamingNodeID.Peek() != "" {
+					a.StreamingDone.Set(true)
+					a.StreamingNodeID.Set("")
+					a.StreamingPreview.Set("")
+				}
+			} else if a.StreamingNodeID.Peek() == ev.NodeID {
+				a.StreamingDone.Set(true)
+				a.StreamingNodeID.Set("")
+				a.StreamingPreview.Set("")
+			}
+			a.StatusMessage.Set(i18n.T("已取消全部精讲任务"))
+			if ev.CourseID == "" || ev.CourseID == activeCourseID {
+				a.reloadActiveCourseNodesAsync(activeCourseID)
 			}
 
 		case curriculum.EventPaused:
@@ -437,17 +467,21 @@ func (a *App) renderLectureProgressBar() {
 
 					ui.Button(func() string {
 						if a.LectureProgress.Get().Paused {
-							return "继续"
+							return i18n.T("继续")
 						}
-						return "暂停"
+						return i18n.T("暂停")
 					}).Style(compactBtnStyle).OnClick(func() {
 						a.ToggleLecturePause()
 					})
 
-					ui.Button("取消当前").Style(compactBtnStyle).
+					ui.Button(i18n.T("取消当前")).Style(compactBtnStyle).
 						Disabled(func() bool { return !a.LectureProgress.Get().Running }).
 						OnClick(func() {
 							a.CancelCurrentLecture()
+						})
+					ui.Button(i18n.T("取消全部")).Style(compactBtnStyle).
+						OnClick(func() {
+							a.CancelAllLectures()
 						})
 				})
 
@@ -455,7 +489,7 @@ func (a *App) renderLectureProgressBar() {
 					p := a.LectureProgress.Get()
 					return !p.Running && !p.Paused && p.Queued == 0
 				}, func() {
-					ui.Button("关闭").Style(compactBtnStyle).OnClick(func() {
+					ui.Button(i18n.T("关闭")).Style(compactBtnStyle).OnClick(func() {
 						a.LectureBannerDone.Set(false)
 					})
 				})
@@ -475,7 +509,7 @@ func (a *App) renderLectureProgressBar() {
 
 func nodeGenStatusLabel(n model.Node) string {
 	if n.IsFallbackNode {
-		return "解析失败"
+		return i18n.T("解析失败")
 	}
 	return genStatusLabel(n.GenStatus)
 }
@@ -483,13 +517,13 @@ func nodeGenStatusLabel(n model.Node) string {
 func genStatusLabel(st model.GenStatus) string {
 	switch st {
 	case model.GenStatusQueued:
-		return "排队中"
+		return i18n.T("排队中")
 	case model.GenStatusGenerating:
-		return "精编中…"
+		return i18n.T("精编中…")
 	case model.GenStatusDone:
-		return "已精编"
+		return i18n.T("已精编")
 	case model.GenStatusFailed:
-		return "精编失败"
+		return i18n.T("精编失败")
 	default:
 		return ""
 	}

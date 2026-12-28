@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 
+	"forklearn/internal/i18n"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -178,9 +180,9 @@ func (r *Renderer) RenderBlock(tex string, onCopy func(string)) {
 			s.BorderColor(mathBorderCol),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text("TeX 源码").Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(mathMutedCol), s.Grow(1))
+				ui.Text(i18n.T("TeX 源码")).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(mathMutedCol), s.Grow(1))
 				if onCopy != nil {
-					ui.Button("复制 TeX").Style(
+					ui.Button(i18n.T("复制 TeX")).Style(
 						s.PaddingX(8),
 						s.PaddingY(2),
 						s.Radius(4),
@@ -237,7 +239,7 @@ func (r *Renderer) RenderBlock(tex string, onCopy func(string)) {
 		})
 		if onCopy != nil {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-				ui.Button("复制 TeX").Style(
+				ui.Button(i18n.T("复制 TeX")).Style(
 					s.PaddingX(7),
 					s.PaddingY(2),
 					s.Radius(4),

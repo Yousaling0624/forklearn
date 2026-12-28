@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/runtimeenv"
 )
 
@@ -141,7 +142,7 @@ func (s *CLIScanner) ScanOne(ctx context.Context, kind CLIID) CLIStatus {
 
 	exePath := s.findExecutable(kind, meta.BinNames)
 	if exePath == "" {
-		st.LoginDetail = "未安装"
+		st.LoginDetail = i18n.T("未安装")
 		return st
 	}
 	st.Installed = true
@@ -263,7 +264,7 @@ func (s *CLIScanner) detectLogin(meta cliMeta) (bool, string) {
 
 	for _, envKey := range meta.EnvKeys {
 		if strings.TrimSpace(getenv(envKey)) != "" {
-			return true, "已配置环境变量 " + envKey
+			return true, i18n.T("已配置环境变量 ") + envKey
 		}
 	}
 
@@ -271,7 +272,7 @@ func (s *CLIScanner) detectLogin(meta cliMeta) (bool, string) {
 		for _, rel := range meta.AuthFiles {
 			p := filepath.Join(s.HomeDir, filepath.FromSlash(rel))
 			if info, err := statFn(p); err == nil && !info.IsDir() && info.Size() > 2 {
-				return true, "已检测到本机登录凭证"
+				return true, i18n.T("已检测到本机登录凭证")
 			}
 		}
 	}
@@ -285,12 +286,12 @@ func (s *CLIScanner) detectLogin(meta cliMeta) (bool, string) {
 			for _, rel := range meta.AppDataAuthFiles {
 				p := filepath.Join(base, filepath.FromSlash(rel))
 				if info, err := statFn(p); err == nil && !info.IsDir() && info.Size() > 2 {
-					return true, "已检测到本机登录凭证"
+					return true, i18n.T("已检测到本机登录凭证")
 				}
 			}
 		}
 	}
-	return false, "未检测到登录凭证，可点击「终端登录」完成授权"
+	return false, i18n.T("未检测到登录凭证，可点击「终端登录」完成授权")
 }
 
 func platformBinCandidates(base string) []string {

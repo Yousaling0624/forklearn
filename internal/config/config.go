@@ -167,10 +167,13 @@ func EnsureDataLayout(dataDir string) error {
 
 // SwitchDataDir switches the active data directory to newDir and updates bootstrap.json.
 // When migrateExisting is true, forklearn.db (and WAL/SHM if present), courses/, and runtime/
-// are copied to newDir before updating bootstrap.json. Callers should close any open SQLite
-// handle before migrating so the database file is consistent.
+// are copied to a same-volume staging directory and published to newDir only after the full
+// copy succeeds. Existing target content is rejected rather than overwritten, and the source
+// directory is retained as a backup. Callers should close any open SQLite handle before
+// migrating so the database file is consistent.
 func (m *Manager) SwitchDataDir(newDir string, migrateExisting bool) (string, error) {
-	if strings.TrimSpace(newDir) == "" {
+	newDir = strings.TrimSpace(newDir)
+	if newDir == "" {
 		return "", errors.New("target data directory cannot be empty")
 	}
 	absNew, err := filepath.Abs(newDir)
@@ -183,14 +186,19 @@ func (m *Manager) SwitchDataDir(newDir string, migrateExisting bool) (string, er
 	if isSubPath(m.dataDir, absNew) {
 		return "", errors.New("target data directory cannot be inside the current data directory")
 	}
-	if err := EnsureDataLayout(absNew); err != nil {
-		return "", err
-	}
 
 	if migrateExisting {
-		if err := migrateDataContents(m.dataDir, absNew); err != nil {
-			return "", fmt.Errorf("migrate data dir: %w", err)
+		if isSubPath(absNew, m.dataDir) {
+			return "", errors.New("current data directory cannot be inside the target data directory during migration")
 		}
+		if err := m.switchDataDirWithMigration(absNew); err != nil {
+			return "", err
+		}
+		return m.dataDir, nil
+	}
+
+	if err := EnsureDataLayout(absNew); err != nil {
+		return "", err
 	}
 
 	if err := m.saveBootstrap(BootstrapConfig{DataDir: absNew}); err != nil {
@@ -200,21 +208,226 @@ func (m *Manager) SwitchDataDir(newDir string, migrateExisting bool) (string, er
 	return m.dataDir, nil
 }
 
+func (m *Manager) switchDataDirWithMigration(absNew string) error {
+	preflight, err := inspectMigrationTarget(absNew)
+	if err != nil {
+		return fmt.Errorf("validate target data dir: %w", err)
+	}
+
+	stageDir, err := stageMigration(m.dataDir, absNew)
+	if err != nil {
+		return fmt.Errorf("stage data dir migration: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	pub, err := publishStagedMigration(stageDir, absNew, preflight.emptyDirs)
+	if err != nil {
+		return fmt.Errorf("publish migrated data dir: %w", err)
+	}
+
+	if err := m.saveBootstrap(BootstrapConfig{DataDir: absNew}); err != nil {
+		if rollbackErr := pub.rollback(); rollbackErr != nil {
+			return fmt.Errorf("%w; rollback target data dir: %v", err, rollbackErr)
+		}
+		return err
+	}
+	m.dataDir = absNew
+	return nil
+}
+
+type migrationTargetState struct {
+	emptyDirs []string
+}
+
+func inspectMigrationTarget(dstDir string) (migrationTargetState, error) {
+	var state migrationTargetState
+	info, err := os.Lstat(dstDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil {
+		return state, fmt.Errorf("inspect %s: %w", dstDir, err)
+	}
+	if !info.IsDir() {
+		return state, fmt.Errorf("destination %s is not a directory", dstDir)
+	}
+
+	entries, err := os.ReadDir(dstDir)
+	if err != nil {
+		return state, fmt.Errorf("read destination %s: %w", dstDir, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name != "courses" && name != "runtime" {
+			return state, fmt.Errorf("destination already contains %q; refusing to overwrite existing data", name)
+		}
+		if !entry.IsDir() {
+			return state, fmt.Errorf("destination already contains %q; refusing to overwrite existing data", name)
+		}
+		children, err := os.ReadDir(filepath.Join(dstDir, name))
+		if err != nil {
+			return state, fmt.Errorf("read destination %s: %w", filepath.Join(dstDir, name), err)
+		}
+		if len(children) > 0 {
+			return state, fmt.Errorf("destination %q is not empty; refusing to overwrite existing data", name)
+		}
+		state.emptyDirs = append(state.emptyDirs, name)
+	}
+	return state, nil
+}
+
+func stageMigration(srcDir, dstDir string) (string, error) {
+	parent := filepath.Dir(dstDir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", fmt.Errorf("create target parent %s: %w", parent, err)
+	}
+	stageDir, err := os.MkdirTemp(parent, "."+filepath.Base(dstDir)+".migration-")
+	if err != nil {
+		return "", fmt.Errorf("create staging directory: %w", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	if err := EnsureDataLayout(stageDir); err != nil {
+		return "", err
+	}
+	if err := migrateDataContents(srcDir, stageDir); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return stageDir, nil
+}
+
+type stagedMigrationPublication struct {
+	stageDir        string
+	targetDir       string
+	targetCreated   bool
+	removedEmptyDir []string
+	published       []string
+}
+
+func publishStagedMigration(stageDir, targetDir string, preexistingEmptyDirs []string) (*stagedMigrationPublication, error) {
+	pub := &stagedMigrationPublication{
+		stageDir:  stageDir,
+		targetDir: targetDir,
+	}
+
+	if _, err := os.Stat(targetDir); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(targetDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create target directory %s: %w", targetDir, err)
+		}
+		pub.targetCreated = true
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect target directory %s: %w", targetDir, err)
+	}
+
+	for _, name := range preexistingEmptyDirs {
+		path := filepath.Join(targetDir, name)
+		if err := os.Remove(path); err != nil {
+			rollbackErr := pub.rollback()
+			if rollbackErr != nil {
+				return nil, fmt.Errorf("remove empty target subdir %s: %w; rollback: %v", path, err, rollbackErr)
+			}
+			return nil, fmt.Errorf("remove empty target subdir %s: %w", path, err)
+		}
+		pub.removedEmptyDir = append(pub.removedEmptyDir, name)
+	}
+
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		rollbackErr := pub.rollback()
+		if rollbackErr != nil {
+			return nil, fmt.Errorf("read staging directory: %w; rollback: %v", err, rollbackErr)
+		}
+		return nil, fmt.Errorf("read staging directory: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		dstPath := filepath.Join(targetDir, name)
+		if _, statErr := os.Lstat(dstPath); statErr == nil {
+			rollbackErr := pub.rollback()
+			if rollbackErr != nil {
+				return nil, fmt.Errorf("target entry %s appeared during migration; rollback: %v", dstPath, rollbackErr)
+			}
+			return nil, fmt.Errorf("target entry %s appeared during migration", dstPath)
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			rollbackErr := pub.rollback()
+			if rollbackErr != nil {
+				return nil, fmt.Errorf("inspect target entry %s: %w; rollback: %v", dstPath, statErr, rollbackErr)
+			}
+			return nil, fmt.Errorf("inspect target entry %s: %w", dstPath, statErr)
+		}
+		if err := os.Rename(filepath.Join(stageDir, name), dstPath); err != nil {
+			rollbackErr := pub.rollback()
+			if rollbackErr != nil {
+				return nil, fmt.Errorf("publish target entry %s: %w; rollback: %v", dstPath, err, rollbackErr)
+			}
+			return nil, fmt.Errorf("publish target entry %s: %w", dstPath, err)
+		}
+		pub.published = append(pub.published, name)
+	}
+	return pub, nil
+}
+
+func (p *stagedMigrationPublication) rollback() error {
+	var errs []error
+	for i := len(p.published) - 1; i >= 0; i-- {
+		name := p.published[i]
+		from := filepath.Join(p.targetDir, name)
+		to := filepath.Join(p.stageDir, name)
+		if err := os.Rename(from, to); err != nil {
+			errs = append(errs, fmt.Errorf("move %s back to staging: %w", name, err))
+		}
+	}
+	for _, name := range p.removedEmptyDir {
+		path := filepath.Join(p.targetDir, name)
+		if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			errs = append(errs, fmt.Errorf("restore target subdir %s: %w", path, err))
+		}
+	}
+	if p.targetCreated {
+		if err := os.Remove(p.targetDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove created target directory %s: %w", p.targetDir, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func migrateDataContents(srcDir, dstDir string) error {
 	for _, name := range []string{dbFileName, dbFileName + "-wal", dbFileName + "-shm"} {
 		srcFile := filepath.Join(srcDir, name)
-		if _, err := os.Stat(srcFile); err == nil {
-			if err := copyFile(srcFile, filepath.Join(dstDir, name)); err != nil {
-				return err
-			}
+		info, err := os.Stat(srcFile)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect source file %s: %w", srcFile, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("source database entry %s is not a regular file", srcFile)
+		}
+		if err := copyFile(srcFile, filepath.Join(dstDir, name)); err != nil {
+			return fmt.Errorf("copy %s: %w", name, err)
 		}
 	}
 	for _, sub := range []string{"courses", "runtime"} {
 		srcSub := filepath.Join(srcDir, sub)
-		if info, err := os.Stat(srcSub); err == nil && info.IsDir() {
-			if err := copyDir(srcSub, filepath.Join(dstDir, sub)); err != nil {
-				return err
-			}
+		info, err := os.Stat(srcSub)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect source directory %s: %w", srcSub, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("source path %s is not a directory", srcSub)
+		}
+		if err := copyDir(srcSub, filepath.Join(dstDir, sub)); err != nil {
+			return fmt.Errorf("copy %s: %w", sub, err)
 		}
 	}
 	return nil
@@ -241,21 +454,44 @@ func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", src)
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	written, copyErr := io.Copy(out, in)
+	if copyErr != nil {
 		_ = out.Close()
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if written != info.Size() {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return fmt.Errorf("short copy for %s: wrote %d of %d bytes", src, written, info.Size())
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dst)
+		return err
+	}
+	return nil
 }
 
 func samePath(a, b string) bool {

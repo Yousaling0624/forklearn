@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/store"
 )
@@ -105,9 +105,9 @@ func GradeSingleChoice(optionsJSON, standardAnswer, userAnswer, analysisMD strin
 	usr := NormalizeChoiceAnswer(userAnswer, opts)
 
 	if std != "" && usr == std {
-		fb := fmt.Sprintf("**回答正确！** 你的选择 `%s` 与标准答案一致。", usr)
+		fb := i18n.Tf("**回答正确！** 你的选择 `%s` 与标准答案一致。", usr)
 		if a := strings.TrimSpace(analysisMD); a != "" {
-			fb += "\n\n**参考解析：**\n" + a
+			fb += i18n.T("\n\n**参考解析：**\n") + a
 		}
 		return GradeResult{
 			Correct:    true,
@@ -117,9 +117,9 @@ func GradeSingleChoice(optionsJSON, standardAnswer, userAnswer, analysisMD strin
 		}
 	}
 
-	fb := fmt.Sprintf("**回答有误。** 你的选择：`%s`，标准答案：`%s`。", usr, std)
+	fb := i18n.Tf("**回答有误。** 你的选择：`%s`，标准答案：`%s`。", usr, std)
 	if a := strings.TrimSpace(analysisMD); a != "" {
-		fb += "\n\n**参考解析：**\n" + a
+		fb += i18n.T("\n\n**参考解析：**\n") + a
 	}
 	return GradeResult{
 		Correct:    false,
@@ -134,9 +134,11 @@ type aiGradeDTO struct {
 	FeedbackMD string `json:"feedback_md"`
 }
 
-const gradeSystemPrompt = `你是 ForkLearn 智能批改导师。
+func gradeSystemPromptText() string {
+	return i18n.T(`你是 ForkLearn 智能批改导师。
 请对照标准答案与参考解析，客观诊断学生的填空题或推导简答题作答，指出正确之处、遗漏或错误步骤，并给出简洁清晰的改进建议。
-仅输出合法 JSON：{"verdict":"correct|partial|incorrect","feedback_md":"诊断评语（支持 Markdown 与 LaTeX）"}`
+仅输出合法 JSON：{"verdict":"correct|partial|incorrect","feedback_md":"诊断评语（支持 Markdown 与 LaTeX）"}`)
+}
 
 // GradeExercise evaluates userAnswer for exerciseID and persists user_answer, ai_feedback_md, and status.
 // - single_choice: instant deterministic normalized grading;
@@ -151,7 +153,7 @@ func GradeExercise(ctx context.Context, st *store.Store, eng ai.Engine, exercise
 	}
 	ans := strings.TrimSpace(userAnswer)
 	if ans == "" {
-		return nil, GradeResult{}, errors.New("请先输入或选择你的作答内容")
+		return nil, GradeResult{}, errors.New(i18n.T("请先输入或选择你的作答内容"))
 	}
 
 	var res GradeResult
@@ -161,9 +163,9 @@ func GradeExercise(ctx context.Context, st *store.Store, eng ai.Engine, exercise
 		// Exact normalized match shortcut for simple fill-blank answers when offline or exact match.
 		if ex.QType == "fill_blank" && strings.TrimSpace(ex.AnswerMD) != "" &&
 			NormalizeStemForDedup(ans) != "" && NormalizeStemForDedup(ans) == NormalizeStemForDedup(ex.AnswerMD) {
-			fb := fmt.Sprintf("**回答正确！** 你的作答 `%s` 与参考答案完全一致。", ans)
+			fb := i18n.Tf("**回答正确！** 你的作答 `%s` 与参考答案完全一致。", ans)
 			if strings.TrimSpace(ex.AnalysisMD) != "" {
-				fb += "\n\n**参考解析：**\n" + strings.TrimSpace(ex.AnalysisMD)
+				fb += i18n.T("\n\n**参考解析：**\n") + strings.TrimSpace(ex.AnalysisMD)
 			}
 			res = GradeResult{
 				Correct:    true,
@@ -200,15 +202,17 @@ func gradeWithAI(ctx context.Context, st *store.Store, eng ai.Engine, ex model.E
 	}
 
 	var prompt strings.Builder
-	fmt.Fprintf(&prompt, "题型：%s\n难度：%s\n\n## 题干\n%s\n\n## 标准答案\n%s\n\n## 参考解析\n%s\n\n## 学生作答\n%s\n",
-		ex.QType, ex.Difficulty, ex.StemMD, ex.AnswerMD, ex.AnalysisMD, userAnswer)
+	prompt.WriteString(i18n.Tf(
+		"题型：%s\n难度：%s\n\n## 题干\n%s\n\n## 标准答案\n%s\n\n## 参考解析\n%s\n\n## 学生作答\n%s\n",
+		ex.QType, ex.Difficulty, ex.StemMD, ex.AnswerMD, ex.AnalysisMD, userAnswer,
+	))
 
 	raw, err := eng.GenerateStructured(ctx, ai.StructuredRequest{
 		CourseID:     ex.CourseID,
 		MaterialsDir: materialsDir,
-		SystemPrompt: gradeSystemPrompt,
+		SystemPrompt: gradeSystemPromptText(),
 		Prompt:       prompt.String(),
-		SchemaHint:   `{"verdict":"correct | partial | incorrect","feedback_md":"诊断评语"}`,
+		SchemaHint:   i18n.T(`{"verdict":"correct | partial | incorrect","feedback_md":"诊断评语"}`),
 	})
 	if err != nil {
 		return GradeResult{}, err
@@ -239,9 +243,9 @@ func gradeWithAI(ctx context.Context, st *store.Store, eng ai.Engine, ex model.E
 	fb := strings.TrimSpace(dto.FeedbackMD)
 	if fb == "" {
 		if correct {
-			fb = "**AI 批改结论：回答正确。**"
+			fb = i18n.T("**AI 批改结论：回答正确。**")
 		} else {
-			fb = "**AI 批改结论：需巩固，请对照参考解析检查关键步骤。**"
+			fb = i18n.T("**AI 批改结论：需巩固，请对照参考解析检查关键步骤。**")
 		}
 	}
 	return GradeResult{
@@ -254,17 +258,17 @@ func gradeWithAI(ctx context.Context, st *store.Store, eng ai.Engine, ex model.E
 
 func buildOfflineSelfEvalFallback(ex model.Exercise, userAnswer, errReason string) GradeResult {
 	var b strings.Builder
-	b.WriteString("**已保存你的作答（当前为离线自评模式）**")
+	b.WriteString(i18n.T("**已保存你的作答（当前为离线自评模式）**"))
 	if errReason != "" {
-		b.WriteString("（AI 批改暂不可用，已自动切换自评）")
+		b.WriteString(i18n.T("（AI 批改暂不可用，已自动切换自评）"))
 	}
-	b.WriteString("。\n\n请对照下方标准答案与参考解析自行核对，并手动标记为「已答对 / 需巩固 / 已掌握」：\n")
+	b.WriteString(i18n.T("。\n\n请对照下方标准答案与参考解析自行核对，并手动标记为「已答对 / 需巩固 / 已掌握」：\n"))
 	if ans := strings.TrimSpace(ex.AnswerMD); ans != "" {
-		b.WriteString("\n- **参考答案：** ")
+		b.WriteString(i18n.T("\n- **参考答案：** "))
 		b.WriteString(ans)
 	}
 	if ana := strings.TrimSpace(ex.AnalysisMD); ana != "" {
-		b.WriteString("\n- **参考解析：** ")
+		b.WriteString(i18n.T("\n- **参考解析：** "))
 		b.WriteString(ana)
 	}
 	return GradeResult{

@@ -3,6 +3,7 @@ package uiapp
 import (
 	"strings"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 
 	s "github.com/egoist/mygo/style"
@@ -212,7 +213,7 @@ func cleanDisplayTitle(title string) string {
 func shortDataDirLabel(dir string) string {
 	d := strings.TrimSpace(dir)
 	if d == "" {
-		return "未配置"
+		return i18n.T("未配置")
 	}
 	rs := []rune(d)
 	if len(rs) <= 44 {

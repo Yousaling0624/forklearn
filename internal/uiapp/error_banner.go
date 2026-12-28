@@ -1,9 +1,9 @@
 package uiapp
 
 import (
-	"fmt"
 	"strings"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 
 	s "github.com/egoist/mygo/style"
@@ -70,7 +70,7 @@ func (a *App) renderErrorDetails() {
 					if len(groups) == 1 {
 						// All files failed for the same reason (already shown above): list file names once.
 						ui.Text(func() string {
-							return fmt.Sprintf("涉及 %d 份文件：%s", len(groups[0].Files), strings.Join(groups[0].Files, "、"))
+							return i18n.Tf("涉及 %d 份文件：%s", len(groups[0].Files), strings.Join(groups[0].Files, i18n.T("、")))
 						}).Style(
 							s.FontSize(12),
 							s.TextColor(macTextSecondary),
@@ -104,7 +104,7 @@ func (a *App) renderErrorDetails() {
 			ui.Show(func() bool {
 				return strings.TrimSpace(a.ErrorRawLog.Get()) != ""
 			}, func() {
-				ui.Collapsible("原始日志", a.ErrorRawOpen, func() {
+				ui.Collapsible(i18n.T("原始日志"), a.ErrorRawOpen, func() {
 					ui.Text(a.ErrorRawLog).Style(
 						s.FontSize(11),
 						s.TextColor(macTextTertiary),
@@ -171,9 +171,9 @@ func rescanFailureHint(files []uiErrorFile, allFailed bool) string {
 	groups := groupFileErrors(files)
 	if len(groups) == 0 {
 		if allFailed {
-			return "所有文件都未能解析，原文件已保留。可展开「原始日志」查看原因后重试。"
+			return i18n.T("所有文件都未能解析，原文件已保留。可展开「原始日志」查看原因后重试。")
 		}
-		return "部分文件未能解析，原文件已保留。可重试解析，或展开「原始日志」查看原因。"
+		return i18n.T("部分文件未能解析，原文件已保留。可重试解析，或展开「原始日志」查看原因。")
 	}
 	for _, g := range groups {
 		if isMinerUServiceNotRunning(g.Hint) {
@@ -182,14 +182,14 @@ func rescanFailureHint(files []uiErrorFile, allFailed bool) string {
 	}
 	if len(groups) == 1 {
 		if allFailed {
-			return "所有文件都未能解析：" + groups[0].Hint
+			return i18n.Tf("所有文件都未能解析：%s", groups[0].Hint)
 		}
-		return "部分文件未能解析：" + groups[0].Hint
+		return i18n.Tf("部分文件未能解析：%s", groups[0].Hint)
 	}
 	if allFailed {
-		return "所有文件都未能解析，不同文件的原因见下方列表。请按提示处理后重试。"
+		return i18n.T("所有文件都未能解析，不同文件的原因见下方列表。请按提示处理后重试。")
 	}
-	return "部分文件未能解析，原因见下方列表。可按提示处理后重试。"
+	return i18n.T("部分文件未能解析，原因见下方列表。可按提示处理后重试。")
 }
 
 func containsAnyText(s string, needles ...string) bool {
@@ -249,20 +249,20 @@ func humanProgressStatus(p importer.ImportProgress, verb string) string {
 	line := p.LogLine
 	switch {
 	case name != "" && (strings.Contains(line, "解析失败") || strings.Contains(line, "仍失败")):
-		return fmt.Sprintf("%s 解析失败，已保留原文件", name)
+		return i18n.Tf("%s 解析失败，已保留原文件", name)
 	case name != "" && strings.Contains(line, "归档失败"):
-		return fmt.Sprintf("%s 归档失败，已保留原文件", name)
+		return i18n.Tf("%s 归档失败，已保留原文件", name)
 	}
 	if name != "" {
 		if p.TotalFiles > 0 {
-			return fmt.Sprintf("正在%s (%d/%d) %s", verb, p.DoneFiles, p.TotalFiles, name)
+			return i18n.Tf("正在%s (%d/%d) %s", verb, p.DoneFiles, p.TotalFiles, name)
 		}
-		return fmt.Sprintf("正在%s %s", verb, name)
+		return i18n.Tf("正在%s %s", verb, name)
 	}
 	if p.TotalFiles > 0 {
-		return fmt.Sprintf("正在%s (%d/%d)", verb, p.DoneFiles, p.TotalFiles)
+		return i18n.Tf("正在%s (%d/%d)", verb, p.DoneFiles, p.TotalFiles)
 	}
-	return fmt.Sprintf("正在%s…", verb)
+	return i18n.Tf("正在%s…", verb)
 }
 
 func appendRawLog(lines []string, line string) []string {
@@ -283,7 +283,7 @@ func joinRawLog(lines []string, extraErr string) string {
 			}
 		}
 		if !found {
-			all = append(all, "错误："+e)
+			all = append(all, i18n.Tf("错误：%s", e))
 		}
 	}
 	return strings.Join(all, "\n")

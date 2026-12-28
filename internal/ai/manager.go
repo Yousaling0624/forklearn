@@ -3,12 +3,13 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
 	"forklearn/internal/store"
@@ -176,7 +177,7 @@ func (m *Manager) ActiveEngine() (Engine, string) {
 
 	switch sel.Kind {
 	case SelectionOffline:
-		return nil, "离线检索模式"
+		return nil, i18n.T("离线检索模式")
 
 	case SelectionCLI:
 		for _, c := range clis {
@@ -201,17 +202,17 @@ func (m *Manager) ActiveEngine() (Engine, string) {
 		if c.Installed && c.LoggedIn {
 			eng := NewCLIEngine(c)
 			eng.StartProcess = starter
-			return eng, c.Name + "（自动）"
+			return eng, c.Name + i18n.T("（自动）")
 		}
 	}
 	for _, p := range provs {
 		models := ParseProviderModels(p.ModelsJSON)
 		if len(models) > 0 {
 			eng := NewOpenAIEngine(p, models[0], httpClient)
-			return eng, eng.DisplayName() + "（自动）"
+			return eng, eng.DisplayName() + i18n.T("（自动）")
 		}
 	}
-	return nil, "离线检索模式"
+	return nil, i18n.T("离线检索模式")
 }
 
 // StreamChat runs the active engine with automatic cross-engine SQLite context assembly and
@@ -282,7 +283,7 @@ func (m *Manager) StreamChat(ctx context.Context, req ChatRequest, onChunk func(
 func (m *Manager) GenerateStructured(ctx context.Context, req StructuredRequest) (string, error) {
 	online, _ := m.ActiveEngine()
 	if online == nil {
-		return "", fmt.Errorf("当前未配置可用在线 AI 引擎，无法执行结构化生成")
+		return "", errors.New(i18n.T("当前未配置可用在线 AI 引擎，无法执行结构化生成"))
 	}
 	return online.GenerateStructured(ctx, req)
 }

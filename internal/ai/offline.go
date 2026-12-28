@@ -2,13 +2,14 @@ package ai
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
 
+	"forklearn/internal/i18n"
 	"forklearn/internal/store"
 )
 
@@ -25,7 +26,7 @@ func NewOfflineEngine(st *store.Store) *OfflineEngine {
 }
 
 func (e *OfflineEngine) ID() string          { return "offline" }
-func (e *OfflineEngine) DisplayName() string { return "离线教材检索" }
+func (e *OfflineEngine) DisplayName() string { return i18n.T("离线教材检索") }
 
 // StreamChat retrieves the most relevant textbook excerpts and streams a formatted Markdown answer.
 func (e *OfflineEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk func(Chunk)) error {
@@ -44,7 +45,7 @@ func (e *OfflineEngine) StreamChat(ctx context.Context, req ChatRequest, onChunk
 
 // GenerateStructured returns a clear error since offline retrieval cannot synthesize arbitrary JSON schemas.
 func (e *OfflineEngine) GenerateStructured(_ context.Context, _ StructuredRequest) (string, error) {
-	return "", fmt.Errorf("当前处于离线检索模式，无法执行结构化 AI 生成，请先在设置中配置本地 CLI 或自定义模型源")
+	return "", errors.New(i18n.T("当前处于离线检索模式，无法执行结构化 AI 生成，请先在设置中配置本地 CLI 或自定义模型源"))
 }
 
 type scoredExcerpt struct {
@@ -128,17 +129,17 @@ func (e *OfflineEngine) buildOfflineAnswer(ctx context.Context, courseID, materi
 	}
 
 	var b strings.Builder
-	b.WriteString("> **离线教材检索模式**：当前未检测到可用的在线 AI 引擎，已从本课程教材与讲义中为您检索最相关的原文片段。\n\n")
+	b.WriteString(i18n.T("> **离线教材检索模式**：当前未检测到可用的在线 AI 引擎，已从本课程教材与讲义中为您检索最相关的原文片段。\n\n"))
 
 	if len(excerpts) == 0 {
-		b.WriteString("未在当前课程教材中找到与「")
+		b.WriteString(i18n.T("未在当前课程教材中找到与「"))
 		b.WriteString(strings.TrimSpace(query))
-		b.WriteString("」直接匹配的段落。您可以尝试更换关键词，或在右上角**设置 → AI 引擎与模型源**中配置本地 CLI 或自定义模型源。")
+		b.WriteString(i18n.T("」直接匹配的段落。您可以尝试更换关键词，或在右上角**设置 → AI 引擎与模型源**中配置本地 CLI 或自定义模型源。"))
 		return b.String()
 	}
 
 	for i, ex := range excerpts {
-		b.WriteString(fmt.Sprintf("### %d. 出处：%s\n\n", i+1, ex.SourceTitle))
+		b.WriteString(i18n.Tf("### %d. 出处：%s\n\n", i+1, ex.SourceTitle))
 		b.WriteString(ex.Body)
 		b.WriteString("\n\n")
 	}
@@ -150,7 +151,7 @@ func matchSourceParagraphs(sourceMD string, keywords []string, maxCount int) []s
 		return nil
 	}
 	lines := strings.Split(strings.ReplaceAll(sourceMD, "\r\n", "\n"), "\n")
-	currentHeading := "教材原文 (source.md)"
+	currentHeading := i18n.T("教材原文 (source.md)")
 	var paraBuf []string
 	var results []scoredExcerpt
 

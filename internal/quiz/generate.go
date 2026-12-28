@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"forklearn/internal/ai"
+	"forklearn/internal/i18n"
 	"forklearn/internal/model"
 	"forklearn/internal/store"
 	"forklearn/internal/tree"
@@ -29,19 +30,23 @@ type GenerateResult struct {
 	Skipped int
 }
 
-const batchGenerateSystemPrompt = `你是 ForkLearn 资深课程出题专家。
+func batchGenerateSystemPromptText() string {
+	return i18n.T(`你是 ForkLearn 资深课程出题专家。
 请结合提供的讲义内容与已有课本例题/习题（母题），为学生设计高质量、贴合知识点且具有区分度的新习题。
 要求：
 1. 严格遵循请求的题数、题型偏好与难度梯度；不要简单照抄母题，应变换参数、场景或设问角度。
 2. 数学公式统一使用规范 LaTeX（行内 $...$，块级 $$...$$）；单选题必须提供 4 个清晰选项（A. / B. / C. / D.），answer_md 填正确选项字母（如 C）。
 3. 每道题必须包含完整的 answer_md 与分步推导 analysis_md。
-4. 仅输出合法 JSON，严禁输出任何 JSON 之外的文字。`
+4. 仅输出合法 JSON，严禁输出任何 JSON 之外的文字。`)
+}
 
-const variantSystemPrompt = `你是 ForkLearn 变式出题专家。
+func variantSystemPromptText() string {
+	return i18n.T(`你是 ForkLearn 变式出题专家。
 请针对给定的一道「母题」及所属讲义背景，生成 1 道同知识点、变换参数或设问角度的相似变式新题。
 要求：
 1. 保持与母题相同或相近的考察核心，但数值、条件或结论方向需有实质变化，确保答案不能直接照搬原题。
-2. 严格按 JSON 格式返回包含 1 道新题的数组或对象，附带完整标准答案与分步解析。`
+2. 严格按 JSON 格式返回包含 1 道新题的数组或对象，附带完整标准答案与分步解析。`)
+}
 
 // GenerateBatch generates 1-6 new AI exercises grounded in the node's (or subtree's) lectures
 // and existing textbook exercises, with JSON schema validation, repair, and deduplication.
@@ -50,7 +55,7 @@ func GenerateBatch(ctx context.Context, st *store.Store, eng ai.Engine, req Batc
 		return nil, errors.New("store cannot be nil")
 	}
 	if eng == nil {
-		return nil, errors.New("当前为离线模式，AI 出题需要配置至少一个可用的本地 CLI 或自定义模型源")
+		return nil, errors.New(i18n.T("当前为离线模式，AI 出题需要配置至少一个可用的本地 CLI 或自定义模型源"))
 	}
 	if req.Count < 1 {
 		req.Count = 1
@@ -110,37 +115,37 @@ func GenerateBatch(ctx context.Context, st *store.Store, eng ai.Engine, req Batc
 	}
 
 	var prompt strings.Builder
-	fmt.Fprintf(&prompt, "请生成 %d 道新习题。\n", req.Count)
-	fmt.Fprintf(&prompt, "- 题型偏好：%s\n", qTypePrefLabel(req.QTypePref))
-	fmt.Fprintf(&prompt, "- 难度梯度：%s\n", difficultyLabel(req.Difficulty))
+	prompt.WriteString(i18n.Tf("请生成 %d 道新习题。\n", req.Count))
+	prompt.WriteString(i18n.Tf("- 题型偏好：%s\n", qTypePrefLabel(req.QTypePref)))
+	prompt.WriteString(i18n.Tf("- 难度梯度：%s\n", difficultyLabel(req.Difficulty)))
 	if focus := strings.TrimSpace(req.FocusPrompt); focus != "" {
-		fmt.Fprintf(&prompt, "- 补充出题重点：%s\n", focus)
+		prompt.WriteString(i18n.Tf("- 补充出题重点：%s\n", focus))
 	}
-	prompt.WriteString("\n## 所属讲义内容\n")
+	prompt.WriteString(i18n.T("\n## 所属讲义内容\n"))
 	if lectureBuf.Len() > 0 {
 		prompt.WriteString(lectureBuf.String())
 	} else {
-		prompt.WriteString("（暂无讲义正文，请结合课程标题出题：" + course.Title + "）\n")
+		prompt.WriteString(i18n.T("（暂无讲义正文，请结合课程标题出题：") + course.Title + i18n.T("）\n"))
 	}
 	if seedExBuf.Len() > 0 {
-		prompt.WriteString("\n## 已有母题/例题参考（请勿重复）\n")
+		prompt.WriteString(i18n.T("\n## 已有母题/例题参考（请勿重复）\n"))
 		prompt.WriteString(seedExBuf.String())
 	}
 
 	raw, err := eng.GenerateStructured(ctx, ai.StructuredRequest{
 		CourseID:     req.CourseID,
 		MaterialsDir: st.CourseMaterialsDir(course.DirName),
-		SystemPrompt: batchGenerateSystemPrompt,
+		SystemPrompt: batchGenerateSystemPromptText(),
 		Prompt:       prompt.String(),
 		SchemaHint:   extractSchemaHint,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("AI 批量出题失败：%w", err)
+		return nil, fmt.Errorf("%s%w", i18n.T("AI 批量出题失败："), err)
 	}
 
 	dtos, err := parseAIExerciseListJSON(raw)
 	if err != nil {
-		return nil, fmt.Errorf("解析 AI 出题 JSON 失败：%w", err)
+		return nil, fmt.Errorf("%s%w", i18n.T("解析 AI 出题 JSON 失败："), err)
 	}
 
 	var candidates []model.Exercise
@@ -173,7 +178,7 @@ func GenerateBatch(ctx context.Context, st *store.Store, eng ai.Engine, req Batc
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, errors.New("AI 未返回有效的习题内容，请重试或调整出题重点")
+		return nil, errors.New(i18n.T("AI 未返回有效的习题内容，请重试或调整出题重点"))
 	}
 
 	created, skipped, err := st.CreateExercisesDedup(ctx, candidates)
@@ -193,11 +198,11 @@ func GenerateVariant(ctx context.Context, st *store.Store, eng ai.Engine, parent
 		return nil, errors.New("store cannot be nil")
 	}
 	if eng == nil {
-		return nil, errors.New("当前为离线模式，AI 变式出题需要配置至少一个可用的本地 CLI 或自定义模型源")
+		return nil, errors.New(i18n.T("当前为离线模式，AI 变式出题需要配置至少一个可用的本地 CLI 或自定义模型源"))
 	}
 	parent, err := st.GetExercise(ctx, parentExerciseID)
 	if err != nil {
-		return nil, fmt.Errorf("加载母题失败：%w", err)
+		return nil, fmt.Errorf("%s%w", i18n.T("加载母题失败："), err)
 	}
 	course, err := st.GetCourse(ctx, parent.CourseID)
 	if err != nil {
@@ -206,40 +211,40 @@ func GenerateVariant(ctx context.Context, st *store.Store, eng ai.Engine, parent
 	node, _ := st.GetNode(ctx, parent.NodeID)
 
 	var prompt strings.Builder
-	prompt.WriteString("## 母题信息\n")
-	fmt.Fprintf(&prompt, "- 题型：%s\n- 难度：%s\n- 题干：%s\n", parent.QType, parent.Difficulty, parent.StemMD)
+	prompt.WriteString(i18n.T("## 母题信息\n"))
+	prompt.WriteString(i18n.Tf("- 题型：%s\n- 难度：%s\n- 题干：%s\n", parent.QType, parent.Difficulty, parent.StemMD))
 	if opts := ParseOptions(parent.OptionsJSON); len(opts) > 0 {
-		fmt.Fprintf(&prompt, "- 选项：%s\n", strings.Join(opts, " | "))
+		prompt.WriteString(i18n.Tf("- 选项：%s\n", strings.Join(opts, " | ")))
 	}
 	if parent.AnswerMD != "" {
-		fmt.Fprintf(&prompt, "- 标准答案：%s\n", parent.AnswerMD)
+		prompt.WriteString(i18n.Tf("- 标准答案：%s\n", parent.AnswerMD))
 	}
 	if parent.AnalysisMD != "" {
-		fmt.Fprintf(&prompt, "- 参考解析：%s\n", parent.AnalysisMD)
+		prompt.WriteString(i18n.Tf("- 参考解析：%s\n", parent.AnalysisMD))
 	}
 	if node != nil && node.ContentMD != "" {
-		prompt.WriteString("\n## 所属章节讲义摘要\n")
+		prompt.WriteString(i18n.T("\n## 所属章节讲义摘要\n"))
 		prompt.WriteString(truncateQuizRunes(node.ContentMD, 2000))
 		prompt.WriteString("\n")
 	}
 	if f := strings.TrimSpace(focus); f != "" {
-		fmt.Fprintf(&prompt, "\n补充变式要求：%s\n", f)
+		prompt.WriteString(i18n.Tf("\n补充变式要求：%s\n", f))
 	}
 
 	raw, err := eng.GenerateStructured(ctx, ai.StructuredRequest{
 		CourseID:     parent.CourseID,
 		MaterialsDir: st.CourseMaterialsDir(course.DirName),
-		SystemPrompt: variantSystemPrompt,
+		SystemPrompt: variantSystemPromptText(),
 		Prompt:       prompt.String(),
 		SchemaHint:   extractSchemaHint,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("AI 变式出题失败：%w", err)
+		return nil, fmt.Errorf("%s%w", i18n.T("AI 变式出题失败："), err)
 	}
 
 	dtos, err := parseAIExerciseListJSON(raw)
 	if err != nil || len(dtos) == 0 {
-		return nil, errors.New("AI 变式出题返回格式无效，请重试")
+		return nil, errors.New(i18n.T("AI 变式出题返回格式无效，请重试"))
 	}
 
 	dto := dtos[0]
@@ -266,7 +271,7 @@ func GenerateVariant(ctx context.Context, st *store.Store, eng ai.Engine, parent
 		Status:           "unanswered",
 	}
 	if !NormalizeExercise(&candidate) {
-		return nil, errors.New("AI 变式题干为空，请重试")
+		return nil, errors.New(i18n.T("AI 变式题干为空，请重试"))
 	}
 	if candidate.DedupHash == parent.DedupHash {
 		// Allow saving if AI produced slight variation, or still dedup cleanly via store.
@@ -283,23 +288,23 @@ func GenerateVariant(ctx context.Context, st *store.Store, eng ai.Engine, parent
 func qTypePrefLabel(pref string) string {
 	switch pref {
 	case "single_choice":
-		return "仅单选题（single_choice）"
+		return i18n.T("仅单选题（single_choice）")
 	case "fill_blank":
-		return "仅填空题（fill_blank）"
+		return i18n.T("仅填空题（fill_blank）")
 	case "derivation":
-		return "仅推导简答题（derivation）"
+		return i18n.T("仅推导简答题（derivation）")
 	default:
-		return "混合题型（单选题、填空题、推导简答题搭配）"
+		return i18n.T("混合题型（单选题、填空题、推导简答题搭配）")
 	}
 }
 
 func difficultyLabel(diff string) string {
 	switch diff {
 	case "basic":
-		return "基础（basic）"
+		return i18n.T("基础（basic）")
 	case "advanced":
-		return "进阶（advanced）"
+		return i18n.T("进阶（advanced）")
 	default:
-		return "中等（medium）"
+		return i18n.T("中等（medium）")
 	}
 }

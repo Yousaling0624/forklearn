@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"forklearn/internal/curriculum"
+	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
 	"forklearn/internal/tree"
@@ -91,7 +92,7 @@ func (a *App) renderStudySplit() {
 func (a *App) renderOutlinePane() {
 	ui.Column().Style(outlinePaneStyle).Children(func() {
 		ui.Row().Style(outlineHeaderStyle).Children(func() {
-			ui.Text("课程目录").Style(
+			ui.Text(i18n.T("课程目录")).Style(
 				s.FontSize(12),
 				s.FontWeight(s.Semibold),
 				s.TextColor(macTextSecondary),
@@ -103,7 +104,7 @@ func (a *App) renderOutlinePane() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.PaddingX(8), s.Gap(8)).Children(func() {
-			primaryButton("生成精讲").
+			primaryButton(i18n.T("生成精讲")).
 				Style(s.Grow(1)).
 				Disabled(func() bool { return a.ActiveCourseID.Get() == "" }).
 				OnClick(func() {
@@ -116,7 +117,7 @@ func (a *App) renderOutlinePane() {
 		}, func() {
 			ui.Row().Style(s.Width(s.Fill), s.PaddingX(8)).Children(func() {
 				warningActionButton(func() string {
-					return fmt.Sprintf("重解析失败文件 (%d)", countFailedCourseNodes(a.Nodes.Get()))
+					return i18n.Tf("重解析失败文件 (%d)", countFailedCourseNodes(a.Nodes.Get()))
 				}, func() {
 					a.RescanActiveCourseRawFiles(true)
 				}).Style(s.Grow(1), s.Justify(s.Center)).
@@ -298,7 +299,7 @@ func (a *App) renderTrunkReaderPane() {
 							})
 
 							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-								primaryButton("新建分支").OnClick(func() {
+								primaryButton(i18n.T("新建分支")).OnClick(func() {
 									a.OpenNewForkModal(a.ActiveNodeID.Peek(), "lesson_quote", a.ActiveNodeID.Peek(), a.SelectedQuote.Peek())
 								})
 
@@ -306,7 +307,7 @@ func (a *App) renderTrunkReaderPane() {
 									n := a.ActiveNode.Get()
 									return n.ID != "" && n.Kind != model.NodeKindRoot && n.Kind != model.NodeKindFork
 								}, func() {
-									ui.Button("重新解析").
+									ui.Button(i18n.T("重新解析")).
 										Style(btnSecondaryStyle).
 										Disabled(func() bool { return a.ImportBusy.Get() }).
 										OnClick(func() {
@@ -329,9 +330,9 @@ func (a *App) renderTrunkReaderPane() {
 								}, func() {
 									ui.Button(func() string {
 										if a.MinerUServerBusy.Get() {
-											return "正在启动 MinerU 服务…"
+											return i18n.T("正在启动 MinerU 服务…")
 										}
-										return "启动 MinerU 服务"
+										return i18n.T("启动 MinerU 服务")
 									}).Style(btnSecondaryStyle).
 										Disabled(func() bool { return a.MinerUServerBusy.Get() }).
 										OnClick(func() {
@@ -339,10 +340,10 @@ func (a *App) renderTrunkReaderPane() {
 										})
 								})
 
-								ui.Button("更多").Label("更多").Style(btnSecondaryStyle).PopoverMenuButton(func(m *ui.Menu) {
-									panelLabel := "显示右侧面板"
+								ui.Button(i18n.T("更多")).Label(i18n.T("更多")).Style(btnSecondaryStyle).PopoverMenuButton(func(m *ui.Menu) {
+									panelLabel := i18n.T("显示右侧面板")
 									if a.RightPanelOpen.Peek() {
-										panelLabel = "隐藏右侧面板"
+										panelLabel = i18n.T("隐藏右侧面板")
 									}
 									m.Item(panelLabel).OnClick(func() {
 										next := !a.RightPanelOpen.Peek()
@@ -353,19 +354,19 @@ func (a *App) renderTrunkReaderPane() {
 										}
 									})
 
-									branchLabel := "分支列表"
+									branchLabel := i18n.T("分支列表")
 									n := a.ActiveNode.Peek()
 									if forks := directForksForNode(a.Nodes.Peek(), n.ID); len(forks) > 0 {
-										branchLabel = fmt.Sprintf("分支 (%d)", len(forks))
+										branchLabel = i18n.Tf("分支 (%d)", len(forks))
 									}
 									m.Item(branchLabel).OnClick(func() {
 										a.RightPanelTab.Set(RightTabForks)
 										a.RightPanelOpen.Set(true)
 									})
 
-									quizLabel := "随堂习题"
+									quizLabel := i18n.T("随堂习题")
 									if cnt := a.ExerciseCounts.Peek()[n.ID]; cnt > 0 {
-										quizLabel = fmt.Sprintf("随堂习题 (%d)", cnt)
+										quizLabel = i18n.Tf("随堂习题 (%d)", cnt)
 									}
 									m.Item(quizLabel).OnClick(func() {
 										a.OpenQuizPanel()
@@ -377,14 +378,14 @@ func (a *App) renderTrunkReaderPane() {
 										m.Separator()
 									}
 									if showRescan {
-										m.Item("重新解析").
+										m.Item(i18n.T("重新解析")).
 											Disabled(a.ImportBusy.Peek()).
 											OnClick(func() {
 												a.RescanNodeRawFile(a.ActiveNode.Peek().ID)
 											})
 									}
 									if showRegen {
-										m.Item("重新生成").OnClick(func() {
+										m.Item(i18n.T("重新生成")).OnClick(func() {
 											a.RegenerateActiveNode()
 										})
 									}
@@ -398,7 +399,7 @@ func (a *App) renderTrunkReaderPane() {
 								return !n.IsFallbackNode && n.GenStatus == model.GenStatusFailed && n.GenError != ""
 							}, func() {
 								ui.Text(func() string {
-									return "精编失败：" + humanizeImportError(a.ActiveNode.Get().GenError)
+									return i18n.Tf("精编失败：%s", humanizeImportError(a.ActiveNode.Get().GenError))
 								}).Style(s.FontSize(12), s.TextColor(macDanger))
 							})
 						})
@@ -416,13 +417,13 @@ func (a *App) renderTrunkReaderPane() {
 									if n.ContentMD != "" {
 										return n.ContentMD
 									}
-									return "_正在调用 AI 精编本节讲义…_"
+									return i18n.T("_正在调用 AI 精编本节讲义…_")
 								}
 								if n.ContentMD == "" {
 									if n.GenStatus == model.GenStatusQueued {
-										return "_本节已加入精讲队列，正在等待生成…_"
+										return i18n.T("_本节已加入精讲队列，正在等待生成…_")
 									}
-									return "该节点暂无讲义正文。"
+									return i18n.T("该节点暂无讲义正文。")
 								}
 								return n.ContentMD
 							}
@@ -451,8 +452,8 @@ func (a *App) renderTrunkReaderPane() {
 			})
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
-				ui.Text("请选择一个学习节点").Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
-				ui.Text("在左侧目录选择章节，或按 Ctrl/Cmd+K 快速检索节点。").Style(s.FontSize(13), s.TextColor(macTextSecondary))
+				ui.Text(i18n.T("请选择一个学习节点")).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
+				ui.Text(i18n.T("在左侧目录选择章节，或按 Ctrl/Cmd+K 快速检索节点。")).Style(s.FontSize(13), s.TextColor(macTextSecondary))
 			})
 		})
 	})
