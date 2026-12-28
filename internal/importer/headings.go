@@ -1,10 +1,10 @@
 package importer
 
 import (
-	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
+
+	"forklearn/internal/outline"
 )
 
 var (
@@ -16,12 +16,6 @@ var (
 	cnSectionLineRe  = regexp.MustCompile(`^第[0-9一二三四五六七八九十百零两]+节(?:[\s:：、.\-].*|$)`)
 	numSectionLineRe = regexp.MustCompile(`^[0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]{1,2})?[\s、:：]+\S.*`)
 	cnEnumSectionRe  = regexp.MustCompile(`^[一二三四五六七八九十]+、\s*\S.*`)
-
-	// Trailing part/split markers stripped when computing chapter merge keys.
-	partSuffixRe = regexp.MustCompile(`(?i)(?:[\s_\-]*[\(（](?:上|下|中|续|完|[0-9]+|[一二三四五六七八九十]+|part\s*[0-9]+)[\)）]|[\s_\-]+(?:上|下|中|part\s*[0-9]+|p[0-9]+|[0-9]+))+$`)
-
-	// Leading section numbering such as "3.2.2" or "2.4.1" used to collapse repeated headings.
-	sectionNumberRe = regexp.MustCompile(`^([0-9]{1,2}(?:\.[0-9]{1,2})+)`)
 )
 
 // NormalizeHeadings promotes recognizable plain-text chapter and section headings
@@ -150,32 +144,33 @@ func stripFirstTopLevelHeading(md string) string {
 	return strings.TrimSpace(md)
 }
 
-func stripPartSuffix(title string) string {
-	cleaned := strings.TrimSpace(partSuffixRe.ReplaceAllString(strings.TrimSpace(title), ""))
-	if cleaned == "" {
-		return strings.TrimSpace(title)
-	}
-	return cleaned
-}
-
-// ChapterMergeKey returns the canonical grouping key for a chapter title so split files
-// or repeated chapter headings merge under a single chapter node.
-func ChapterMergeKey(title string) string { return chapterMergeKey(title) }
+// ChapterMergeKey returns the canonical grouping key for a chapter title so split files,
+// repeated chapter headings, and section-numbered files belonging to chapter N
+// (e.g. "3.4 自上而下分析方法") merge under a single chapter node.
+func ChapterMergeKey(title string) string { return outline.ChapterMergeKey(title) }
 
 // SectionMergeKey returns a canonical grouping key for a section heading. Headings that
 // share the same leading section number (e.g. "2.2.2 确定的有限自动机" and
 // "2.2.2  确定的有限自动机") or the same normalized title are treated as the same section,
 // which collapses page-header repeats in PDF-extracted Markdown.
-func SectionMergeKey(title string) string {
-	trimmed := strings.TrimSpace(title)
-	if trimmed == "" {
-		return ""
-	}
-	if m := sectionNumberRe.FindStringSubmatch(trimmed); len(m) >= 2 {
-		return "num:" + m[1]
-	}
-	return "title:" + normalizeHeadingKey(trimmed)
+func SectionMergeKey(title string) string { return outline.SectionMergeKey(title) }
+
+// CleanChapterTitle returns the normalized chapter title with split-part suffixes removed.
+func CleanChapterTitle(title string) string { return outline.CleanChapterTitle(title) }
+
+// SplitChapterTitle returns the normalized chapter title and any separated part subtitle.
+func SplitChapterTitle(title string) (string, string) { return outline.SplitChapterTitle(title) }
+
+// ParseSectionNumber recognizes leading numeric section numbers such as "3.4 ...".
+func ParseSectionNumber(title string) (outline.SectionNumberInfo, bool) {
+	return outline.ParseSectionNumber(title)
 }
+
+// IsChapterTitle reports whether title starts with a chapter designation such as "第3章".
+func IsChapterTitle(title string) bool { return outline.IsChapterTitle(title) }
+
+// IsSectionNumberedTitle reports whether title starts with a numeric section number such as "3.4".
+func IsSectionNumberedTitle(title string) bool { return outline.IsSectionNumberedTitle(title) }
 
 // IsNoiseHeadingTitle reports whether a heading is a table-of-contents or otherwise
 // non-content label that should not become a section node.
@@ -192,141 +187,26 @@ func normalizeHeadingKey(title string) string {
 }
 
 // CanonicalChapterTitle derives the shared chapter title for a group of split files.
-func CanonicalChapterTitle(titles []string) string { return canonicalChapterTitle(titles) }
+func CanonicalChapterTitle(titles []string) string { return outline.CanonicalChapterTitle(titles) }
 
-// canonicalChapterTitle derives the shared chapter title for a group of split files,
-// e.g. ["第3章 语法分析1-文法", "第3章 语法分析2-概论与常用集合"] -> "第3章 语法分析".
-func canonicalChapterTitle(titles []string) string {
-	var cleaned []string
-	for _, t := range titles {
-		if s := strings.TrimSpace(t); s != "" {
-			cleaned = append(cleaned, s)
-		}
-	}
-	if len(cleaned) == 0 {
-		return ""
-	}
-	if len(cleaned) == 1 {
-		return stripPartSuffix(cleaned[0])
-	}
-	prefix := strings.TrimSpace(commonPrefixRunes(cleaned))
-	prefix = strings.TrimSpace(strings.TrimRight(prefix, " \t-_—–:：、.·,，/\\|([（【{0123456789０１２３４５６７８９"))
-	if len([]rune(prefix)) >= 4 {
-		return prefix
-	}
-	return stripPartSuffix(cleaned[0])
-}
+func chapterMergeKey(title string) string          { return outline.ChapterMergeKey(title) }
+func canonicalChapterTitle(titles []string) string { return outline.CanonicalChapterTitle(titles) }
 
-func commonPrefixRunes(values []string) string {
-	if len(values) == 0 {
-		return ""
+// parseMarkdownHeadingLine parses an ATX Markdown heading line ("# Title", "## Title", ...).
+// It returns the heading level and trimmed title text.
+func parseMarkdownHeadingLine(trimmed string) (level int, title string, ok bool) {
+	if !strings.HasPrefix(trimmed, "#") {
+		return 0, "", false
 	}
-	base := []rune(values[0])
-	n := len(base)
-	for _, v := range values[1:] {
-		r := []rune(v)
-		if len(r) < n {
-			n = len(r)
-		}
-		for i := 0; i < n; i++ {
-			if r[i] != base[i] {
-				n = i
-				break
-			}
-		}
+	for level < len(trimmed) && trimmed[level] == '#' {
+		level++
 	}
-	return string(base[:n])
-}
-
-// chapterMergeKey returns a canonical grouping key for a chapter title so split files
-// belonging to the same chapter (e.g. "第1章 词法分析(上)" and "第一章 词法分析(下)",
-// or "Chapter 2 Part 1" and "Chapter 2 Part 2") merge under a single chapter node.
-func chapterMergeKey(title string) string {
-	base := stripPartSuffix(title)
-	if base == "" {
-		return ""
+	if level == 0 || level > 6 || level >= len(trimmed) || trimmed[level] != ' ' {
+		return 0, "", false
 	}
-	if m := cnChapterLineRe.FindStringSubmatch(base); len(m) >= 2 {
-		if n, ok := parseSimpleNumeral(m[1]); ok && n > 0 {
-			return fmt.Sprintf("ch:%d", n)
-		}
+	title = strings.TrimSpace(trimmed[level+1:])
+	if title == "" {
+		return 0, "", false
 	}
-	if m := enChapterLineRe.FindStringSubmatch(base); len(m) >= 2 {
-		if n, ok := parseSimpleNumeral(m[1]); ok && n > 0 {
-			return fmt.Sprintf("ch:%d", n)
-		}
-	}
-	return "title:" + strings.ToLower(strings.Join(strings.Fields(base), " "))
-}
-
-func parseSimpleNumeral(s string) (int, bool) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, false
-	}
-	if n, err := strconv.Atoi(s); err == nil {
-		return n, true
-	}
-	// Try Chinese numerals (一..九百九十九).
-	cnDigits := map[rune]int{
-		'零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
-		'五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
-	}
-	total := 0
-	cur := 0
-	matchedAny := false
-	for _, r := range s {
-		if d, ok := cnDigits[r]; ok {
-			cur = d
-			matchedAny = true
-			continue
-		}
-		switch r {
-		case '十':
-			if cur == 0 {
-				cur = 1
-			}
-			total += cur * 10
-			cur = 0
-			matchedAny = true
-		case '百':
-			if cur == 0 {
-				cur = 1
-			}
-			total += cur * 100
-			cur = 0
-			matchedAny = true
-		default:
-			matchedAny = false
-			total = 0
-			cur = 0
-			goto tryRoman
-		}
-	}
-	if matchedAny {
-		return total + cur, true
-	}
-
-tryRoman:
-	romanVals := map[rune]int{'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}
-	upper := strings.ToUpper(s)
-	rTotal := 0
-	prev := 0
-	runes := []rune(upper)
-	for i := len(runes) - 1; i >= 0; i-- {
-		v, ok := romanVals[runes[i]]
-		if !ok {
-			return 0, false
-		}
-		if v < prev {
-			rTotal -= v
-		} else {
-			rTotal += v
-		}
-		prev = v
-	}
-	if rTotal > 0 {
-		return rTotal, true
-	}
-	return 0, false
+	return level, title, true
 }

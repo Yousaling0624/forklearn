@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"forklearn/internal/model"
+	"forklearn/internal/outline"
 )
 
 // rescanCanRebuildOutline reports whether a course-wide rescan covers the course's chapter/section
@@ -215,6 +216,17 @@ func (p *Pipeline) rebuildOutlineFromRescan(
 		}
 		switch n.Kind {
 		case model.NodeKindChapter:
+			// A legacy misplaced section-numbered chapter node (e.g. "3.4 ...") should be reused
+			// as the corresponding section node when the outline is rebuilt, preserving its ID and
+			// all attached user data.
+			if info, ok := outline.ParseSectionNumber(n.Title); ok && info.Depth >= 2 {
+				if key := normalizeHeadingKey(n.Title); key != "" {
+					if _, exists := sectionByTitle[key]; !exists {
+						sectionByTitle[key] = n
+					}
+				}
+				continue
+			}
 			if key := ChapterMergeKey(n.Title); key != "" {
 				if _, ok := chapterByKey[key]; !ok {
 					chapterByKey[key] = n

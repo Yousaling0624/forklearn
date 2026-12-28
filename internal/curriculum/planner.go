@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
+	"forklearn/internal/outline"
 	"forklearn/internal/store"
 )
 
@@ -251,63 +253,131 @@ func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, t
 		Objectives:  []string{i18n.T("掌握本课程的核心概念与知识脉络"), i18n.T("能够独立完成各章节关键推导与应用")},
 	}
 
-	var current *PlannedChapter
-	var currentKey string
+	chapterIdxByKey := make(map[string]int)
 	var chapterTitles [][]string
-	for _, h := range skeleton {
-		if h.Level <= 1 {
-			key := importer.ChapterMergeKey(h.Title)
-			if current != nil && key != "" && currentKey == key {
-				// Split files / repeated chapter headings merge into one chapter.
-				chapterTitles[len(chapterTitles)-1] = append(chapterTitles[len(chapterTitles)-1], h.Title)
-				if h.EndLine > current.EndLine {
-					current.EndLine = h.EndLine
+	currentIdx := -1
+
+	addChapter := func(key, title string, startLine, endLine int, summary string, objectives []string) int {
+		ch := PlannedChapter{
+			Title:      title,
+			Summary:    summary,
+			Objectives: objectives,
+			StartLine:  startLine,
+			EndLine:    endLine,
+		}
+		out.Chapters = append(out.Chapters, ch)
+		idx := len(out.Chapters) - 1
+		if key != "" {
+			chapterIdxByKey[key] = idx
+		}
+		chapterTitles = append(chapterTitles, nil)
+		return idx
+	}
+
+	ensureChapter := func(num, line int) int {
+		key := fmt.Sprintf("ch:%d", num)
+		if idx, ok := chapterIdxByKey[key]; ok {
+			return idx
+		}
+		title := outline.ChapterTitleForNumber(num)
+		return addChapter(key, title, line, line, "", []string{i18n.Tf("理解「%s」的核心原理与要点", title)})
+	}
+
+	addSection := func(ch *PlannedChapter, title, summary string, startLine, endLine int) {
+		if info, ok := outline.ParseSectionNumber(title); ok && info.Depth > 2 {
+			parentKey := "num:" + info.Section
+			for si := range ch.Sections {
+				if importer.SectionMergeKey(ch.Sections[si].Title) == parentKey {
+					if endLine > ch.Sections[si].EndLine {
+						ch.Sections[si].EndLine = endLine
+					}
+					if endLine > ch.EndLine {
+						ch.EndLine = endLine
+					}
+					return
 				}
-				continue
 			}
-			ch := PlannedChapter{
-				Title:      h.Title,
-				Summary:    h.HeadText,
-				Objectives: []string{i18n.Tf("理解「%s」的核心原理与要点", h.Title)},
-				StartLine:  h.StartLine,
-				EndLine:    h.EndLine,
-			}
-			out.Chapters = append(out.Chapters, ch)
-			current = &out.Chapters[len(out.Chapters)-1]
-			currentKey = key
-			chapterTitles = append(chapterTitles, []string{h.Title})
-			continue
 		}
-		if current == nil {
-			continue
-		}
-		key := importer.SectionMergeKey(h.Title)
-		if n := len(current.Sections); n > 0 && key != "" && importer.SectionMergeKey(current.Sections[n-1].Title) == key {
-			if h.EndLine > current.Sections[n-1].EndLine {
-				current.Sections[n-1].EndLine = h.EndLine
+		key := importer.SectionMergeKey(title)
+		if n := len(ch.Sections); n > 0 && key != "" && importer.SectionMergeKey(ch.Sections[n-1].Title) == key {
+			if endLine > ch.Sections[n-1].EndLine {
+				ch.Sections[n-1].EndLine = endLine
 			}
-			if h.EndLine > current.EndLine {
-				current.EndLine = h.EndLine
+			if endLine > ch.EndLine {
+				ch.EndLine = endLine
 			}
-			continue
+			return
 		}
 		sec := PlannedSection{
-			Title:      h.Title,
-			Summary:    h.HeadText,
-			Objectives: []string{i18n.Tf("掌握「%s」的关键概念与方法", h.Title)},
-			StartLine:  h.StartLine,
-			EndLine:    h.EndLine,
+			Title:      title,
+			Summary:    summary,
+			Objectives: []string{i18n.Tf("掌握「%s」的关键概念与方法", title)},
+			StartLine:  startLine,
+			EndLine:    endLine,
 		}
-		current.Sections = append(current.Sections, sec)
-		if sec.EndLine > current.EndLine {
-			current.EndLine = sec.EndLine
+		ch.Sections = append(ch.Sections, sec)
+		if sec.EndLine > ch.EndLine {
+			ch.EndLine = sec.EndLine
 		}
 	}
 
-	for i := range out.Chapters {
-		if len(chapterTitles[i]) > 1 {
-			out.Chapters[i].Title = importer.CanonicalChapterTitle(chapterTitles[i])
+	for _, h := range skeleton {
+		title := strings.TrimSpace(h.Title)
+		info, isSecNum := outline.ParseSectionNumber(title)
+		if h.Level <= 1 && !isSecNum {
+			key := importer.ChapterMergeKey(title)
+			cleaned := importer.CleanChapterTitle(title)
+			if idx, ok := chapterIdxByKey[key]; ok && key != "" {
+				ch := &out.Chapters[idx]
+				chapterTitles[idx] = append(chapterTitles[idx], title)
+				if h.StartLine > 0 && (ch.StartLine == 0 || h.StartLine < ch.StartLine) {
+					ch.StartLine = h.StartLine
+				}
+				if h.EndLine > ch.EndLine {
+					ch.EndLine = h.EndLine
+				}
+				if strings.TrimSpace(ch.Summary) == "" {
+					ch.Summary = h.HeadText
+				}
+				if len(ch.Objectives) == 0 {
+					ch.Objectives = []string{i18n.Tf("理解「%s」的核心原理与要点", title)}
+				}
+				if outline.IsBareChapterTitle(ch.Title) && cleaned != "" && !outline.IsBareChapterTitle(cleaned) {
+					ch.Title = cleaned
+				}
+				currentIdx = idx
+				continue
+			}
+			idx := addChapter(
+				key,
+				cleaned,
+				h.StartLine,
+				h.EndLine,
+				h.HeadText,
+				[]string{i18n.Tf("理解「%s」的核心原理与要点", title)},
+			)
+			chapterTitles[idx] = append(chapterTitles[idx], title)
+			currentIdx = idx
+			continue
 		}
+		if isSecNum {
+			key := fmt.Sprintf("ch:%d", info.Chapter)
+			idx, ok := chapterIdxByKey[key]
+			if !ok {
+				idx = ensureChapter(info.Chapter, h.StartLine)
+			}
+			currentIdx = idx
+			addSection(&out.Chapters[idx], title, h.HeadText, h.StartLine, h.EndLine)
+			continue
+		}
+		if currentIdx < 0 {
+			continue
+		}
+		addSection(&out.Chapters[currentIdx], title, h.HeadText, h.StartLine, h.EndLine)
+	}
+
+	for i := range out.Chapters {
+		out.Chapters[i].Title = chooseChapterTitle(out.Chapters[i].Title, chapterTitles[i])
 	}
 
 	if len(out.Chapters) == 0 {
@@ -322,43 +392,153 @@ func buildDeterministicOutline(courseTitle string, skeleton []SkeletonHeading, t
 	return out
 }
 
-// mergePlannedChapters merges adjacent chapters that share the same chapter merge key
-// (e.g. AI returned separate "第3章 ..." chapters for split source files).
+type plannedChapterAccumulator struct {
+	chapter   PlannedChapter
+	titles    []string
+	key       string
+	synthetic bool
+}
+
+func mergePlannedChapterInto(dst *PlannedChapter, src PlannedChapter) {
+	dst.Sections = append(dst.Sections, src.Sections...)
+	if src.StartLine > 0 && (dst.StartLine == 0 || src.StartLine < dst.StartLine) {
+		dst.StartLine = src.StartLine
+	}
+	if src.EndLine > dst.EndLine {
+		dst.EndLine = src.EndLine
+	}
+	if strings.TrimSpace(dst.Summary) == "" {
+		dst.Summary = src.Summary
+	}
+	if len(dst.Objectives) == 0 && len(src.Objectives) > 0 {
+		dst.Objectives = append([]string(nil), src.Objectives...)
+	}
+}
+
+// mergePlannedChapters normalizes and merges chapter entries that belong to the same logical
+// chapter: split-part titles share ChapterMergeKey "ch:N", and misplaced chapter entries titled
+// like "3.4 自上而下分析方法" or "5.3 赋值语句的翻译" are folded into a section under chapter N.
 func mergePlannedChapters(out *PlannedOutline) {
-	if out == nil || len(out.Chapters) < 2 {
+	if out == nil || len(out.Chapters) == 0 {
 		return
 	}
-	var merged []PlannedChapter
-	var titleGroups [][]string
+	var accs []*plannedChapterAccumulator
+	byKey := make(map[string]*plannedChapterAccumulator)
+
+	foldSectionChapter := func(ch PlannedChapter, info outline.SectionNumberInfo) {
+		key := fmt.Sprintf("ch:%d", info.Chapter)
+		acc := byKey[key]
+		if acc == nil {
+			acc = &plannedChapterAccumulator{
+				chapter: PlannedChapter{
+					Title:     outline.ChapterTitleForNumber(info.Chapter),
+					StartLine: ch.StartLine,
+					EndLine:   ch.EndLine,
+				},
+				key:       key,
+				synthetic: true,
+			}
+			accs = append(accs, acc)
+			byKey[key] = acc
+		}
+		sec := PlannedSection{
+			Title:      strings.TrimSpace(ch.Title),
+			Summary:    ch.Summary,
+			Objectives: append([]string(nil), ch.Objectives...),
+			StartLine:  ch.StartLine,
+			EndLine:    ch.EndLine,
+		}
+		// The misplaced chapter's child sections (e.g. 3.4.1/3.4.2) are folded into the
+		// section span so content is preserved without creating duplicate sibling sections.
+		for _, sub := range ch.Sections {
+			if sub.StartLine > 0 && (sec.StartLine == 0 || sub.StartLine < sec.StartLine) {
+				sec.StartLine = sub.StartLine
+			}
+			if sub.EndLine > sec.EndLine {
+				sec.EndLine = sub.EndLine
+			}
+		}
+		acc.chapter.Sections = append(acc.chapter.Sections, sec)
+		if sec.StartLine > 0 && (acc.chapter.StartLine == 0 || sec.StartLine < acc.chapter.StartLine) {
+			acc.chapter.StartLine = sec.StartLine
+		}
+		if sec.EndLine > acc.chapter.EndLine {
+			acc.chapter.EndLine = sec.EndLine
+		}
+		if strings.TrimSpace(acc.chapter.Summary) == "" {
+			acc.chapter.Summary = ch.Summary
+		}
+		if len(acc.chapter.Objectives) == 0 && len(ch.Objectives) > 0 {
+			acc.chapter.Objectives = append([]string(nil), ch.Objectives...)
+		}
+	}
+
 	for _, ch := range out.Chapters {
-		key := importer.ChapterMergeKey(ch.Title)
-		if len(merged) > 0 && key != "" && importer.ChapterMergeKey(merged[len(merged)-1].Title) == key {
-			last := &merged[len(merged)-1]
-			last.Sections = append(last.Sections, ch.Sections...)
-			if ch.StartLine > 0 && (last.StartLine == 0 || ch.StartLine < last.StartLine) {
-				last.StartLine = ch.StartLine
-			}
-			if ch.EndLine > last.EndLine {
-				last.EndLine = ch.EndLine
-			}
-			if strings.TrimSpace(last.Summary) == "" {
-				last.Summary = ch.Summary
-			}
-			if len(last.Objectives) == 0 {
-				last.Objectives = ch.Objectives
-			}
-			titleGroups[len(titleGroups)-1] = append(titleGroups[len(titleGroups)-1], ch.Title)
+		title := strings.TrimSpace(ch.Title)
+		if info, ok := outline.ParseSectionNumber(title); ok && info.Depth >= 2 {
+			foldSectionChapter(ch, info)
 			continue
 		}
-		merged = append(merged, ch)
-		titleGroups = append(titleGroups, []string{ch.Title})
-	}
-	for i := range merged {
-		if len(titleGroups[i]) > 1 {
-			merged[i].Title = importer.CanonicalChapterTitle(titleGroups[i])
+		key := importer.ChapterMergeKey(title)
+		if key != "" {
+			if acc, ok := byKey[key]; ok {
+				acc.titles = append(acc.titles, title)
+				mergePlannedChapterInto(&acc.chapter, ch)
+				continue
+			}
+		}
+		copyCh := ch
+		copyCh.Title = importer.CleanChapterTitle(title)
+		acc := &plannedChapterAccumulator{chapter: copyCh, key: key}
+		if title != "" {
+			acc.titles = append(acc.titles, title)
+		}
+		accs = append(accs, acc)
+		if key != "" {
+			byKey[key] = acc
 		}
 	}
+
+	merged := make([]PlannedChapter, 0, len(accs))
+	for _, acc := range accs {
+		acc.chapter.Title = chooseChapterTitle(acc.chapter.Title, acc.titles)
+		if len(acc.chapter.Sections) > 1 {
+			sort.SliceStable(acc.chapter.Sections, func(i, j int) bool {
+				si, sj := acc.chapter.Sections[i], acc.chapter.Sections[j]
+				if si.StartLine > 0 && sj.StartLine > 0 && si.StartLine != sj.StartLine {
+					return si.StartLine < sj.StartLine
+				}
+				return false
+			})
+		}
+		merged = append(merged, acc.chapter)
+	}
 	out.Chapters = merged
+}
+
+func chooseChapterTitle(current string, titles []string) string {
+	var descriptive []string
+	for _, t := range titles {
+		c := importer.CleanChapterTitle(t)
+		if c != "" && !outline.IsBareChapterTitle(c) {
+			descriptive = append(descriptive, c)
+		}
+	}
+	if len(descriptive) == 1 {
+		return descriptive[0]
+	}
+	if len(descriptive) > 1 {
+		return outline.CanonicalChapterTitle(descriptive)
+	}
+	if c := importer.CleanChapterTitle(current); c != "" {
+		return c
+	}
+	for _, t := range titles {
+		if c := importer.CleanChapterTitle(t); c != "" {
+			return c
+		}
+	}
+	return ""
 }
 
 // dedupePlannedSections collapses consecutive repeated sections and removes duplicate
@@ -421,6 +601,9 @@ func normalizePlannedOutline(out *PlannedOutline, fallbackTitle string, totalLin
 
 	for ci := range out.Chapters {
 		ch := &out.Chapters[ci]
+		if strings.TrimSpace(ch.Title) != "" {
+			ch.Title = importer.CleanChapterTitle(ch.Title)
+		}
 		if strings.TrimSpace(ch.Title) == "" {
 			ch.Title = i18n.Tf("第 %d 章", ci+1)
 		}
