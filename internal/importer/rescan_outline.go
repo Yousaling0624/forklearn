@@ -200,6 +200,7 @@ func (p *Pipeline) rebuildOutlineFromRescan(
 	chapterByKey := make(map[string]model.Node)
 	chapterByTitle := make(map[string]model.Node)
 	sectionByTitle := make(map[string]model.Node)
+	sectionByNum := make(map[string]model.Node)
 	fallbackByFile := make(map[string]model.Node)
 	for _, n := range nodes {
 		if n.Kind == model.NodeKindRoot || n.Kind == model.NodeKindFork {
@@ -225,6 +226,12 @@ func (p *Pipeline) rebuildOutlineFromRescan(
 						sectionByTitle[key] = n
 					}
 				}
+				if info.Depth == 2 {
+					numKey := "num:" + info.Section
+					if _, exists := sectionByNum[numKey]; !exists {
+						sectionByNum[numKey] = n
+					}
+				}
 				continue
 			}
 			if key := ChapterMergeKey(n.Title); key != "" {
@@ -243,13 +250,20 @@ func (p *Pipeline) rebuildOutlineFromRescan(
 					sectionByTitle[key] = n
 				}
 			}
+			if info, ok := outline.ParseSectionNumber(strings.TrimSpace(n.Title)); ok && info.Depth == 2 {
+				numKey := "num:" + info.Section
+				if _, exists := sectionByNum[numKey]; !exists {
+					sectionByNum[numKey] = n
+				}
+			}
 		}
 	}
 
 	usedExisting := make(map[string]bool)
 	var newNodes []model.Node
 	order := 1
-	for _, ch := range chapters {
+	for ci := range chapters {
+		ch := &chapters[ci]
 		var reused *model.Node
 		if n, ok := chapterByKey[ChapterMergeKey(ch.Title)]; ok && !usedExisting[n.ID] {
 			reused = &n
@@ -289,10 +303,18 @@ func (p *Pipeline) rebuildOutlineFromRescan(
 		newNodes = append(newNodes, chNode)
 		usedExisting[chID] = true
 
-		for _, sec := range ch.Sections {
+		for si := range ch.Sections {
+			sec := &ch.Sections[si]
 			var secReused *model.Node
 			if n, ok := sectionByTitle[normalizeHeadingKey(sec.Title)]; ok && !usedExisting[n.ID] {
 				secReused = &n
+			} else if info, ok := outline.ParseSectionNumber(strings.TrimSpace(sec.Title)); ok && info.Depth == 2 {
+				if n, ok := sectionByNum["num:"+info.Section]; ok && !usedExisting[n.ID] {
+					secReused = &n
+					if outline.IsBareSectionNumberTitle(sec.Title) && !outline.IsBareSectionNumberTitle(n.Title) {
+						sec.Title = n.Title
+					}
+				}
 			}
 			secID := "node_" + randomHexID(6)
 			if secReused != nil {
@@ -302,6 +324,7 @@ func (p *Pipeline) rebuildOutlineFromRescan(
 			if strings.TrimSpace(secContent) == "" {
 				secContent = fmt.Sprintf("## %s\n", sec.Title)
 			}
+			secContent = outline.NormalizeSubsectionHeadings(secContent)
 			secNode := model.Node{
 				ID:              secID,
 				CourseID:        course.ID,
@@ -366,16 +389,36 @@ func (p *Pipeline) rebuildOutlineFromRescan(
 		usedExisting[fbID] = true
 	}
 
+	newSectionByNum := make(map[string]model.Node)
+	for _, n := range newNodes {
+		if n.Kind != model.NodeKindSection {
+			continue
+		}
+		if info, ok := outline.ParseSectionNumber(strings.TrimSpace(n.Title)); ok && info.Depth == 2 {
+			numKey := "num:" + info.Section
+			if _, exists := newSectionByNum[numKey]; !exists {
+				newSectionByNum[numKey] = n
+			}
+		}
+	}
+
 	var deleteIDs []string
+	migrations := make(map[string]string)
 	for _, n := range nodes {
 		if n.Kind == model.NodeKindRoot || n.Kind == model.NodeKindFork {
 			continue
 		}
-		if !usedExisting[n.ID] {
-			deleteIDs = append(deleteIDs, n.ID)
+		if usedExisting[n.ID] {
+			continue
+		}
+		deleteIDs = append(deleteIDs, n.ID)
+		if info, ok := outline.ParseSectionNumber(strings.TrimSpace(n.Title)); ok && info.Depth >= 2 {
+			if target, ok := newSectionByNum["num:"+info.Section]; ok && target.ID != n.ID {
+				migrations[n.ID] = target.ID
+			}
 		}
 	}
-	if err := p.Store.UpsertCourseOutlineNodes(ctx, course.ID, newNodes, deleteIDs); err != nil {
+	if err := p.Store.UpsertCourseOutlineNodesWithMigrations(ctx, course.ID, newNodes, deleteIDs, migrations); err != nil {
 		return nil, err
 	}
 

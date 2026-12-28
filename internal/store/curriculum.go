@@ -173,19 +173,17 @@ func (s *Store) ReplaceCourseOutlineNodes(ctx context.Context, courseID string, 
 // inserts or updates the provided chapter/section/fallback nodes, and marks the course
 // outline ready. Updating reused node IDs in place preserves attached forks and exercises.
 func (s *Store) UpsertCourseOutlineNodes(ctx context.Context, courseID string, nodes []model.Node, deleteNodeIDs []string) error {
+	return s.UpsertCourseOutlineNodesWithMigrations(ctx, courseID, nodes, deleteNodeIDs, nil)
+}
+
+// UpsertCourseOutlineNodesWithMigrations upserts outline nodes first, migrates references from
+// obsolete/folded node IDs to surviving nodes, and only then deletes obsolete rows. Upserting
+// before migrating allows obsolete N.M.K nodes to point at newly created N.M parents without
+// violating foreign keys or losing attached user data to cascade deletes.
+func (s *Store) UpsertCourseOutlineNodesWithMigrations(ctx context.Context, courseID string, nodes []model.Node, deleteNodeIDs []string, migrations map[string]string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin upsert outline: %w", err)
-	}
-
-	for _, id := range deleteNodeIDs {
-		if strings.TrimSpace(id) == "" {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE course_id = ? AND id = ?`, courseID, id); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("delete obsolete outline node %q: %w", id, err)
-		}
 	}
 
 	now := time.Now().Unix()
@@ -259,6 +257,29 @@ func (s *Store) UpsertCourseOutlineNodes(ctx context.Context, courseID string, n
 		); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("insert outline node %q: %w", n.Title, err)
+		}
+	}
+
+	if err := migrateNodeReferencesTx(ctx, tx, migrations); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("migrate obsolete outline references: %w", err)
+	}
+
+	var filteredDeleteIDs []string
+	for _, id := range deleteNodeIDs {
+		if strings.TrimSpace(id) != "" {
+			filteredDeleteIDs = append(filteredDeleteIDs, id)
+		}
+	}
+	orderedDeleteIDs, err := orderNodeIDsForDeletionTx(ctx, tx, courseID, filteredDeleteIDs)
+	if err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("order obsolete outline deletes: %w", err)
+	}
+	for _, id := range orderedDeleteIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE course_id = ? AND id = ?`, courseID, id); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("delete obsolete outline node %q: %w", id, err)
 		}
 	}
 

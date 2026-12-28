@@ -24,10 +24,19 @@ var ErrBinarySourceData error = localizedError("检测到原始教材片段为�
 //   - All non-fallback leaf `chapter` nodes (chapters that have NO child `section` nodes)
 //
 // Root nodes, fork nodes, fallback nodes, and chapters that contain child sections are skipped.
+func isLegacySubsectionSectionNode(n model.Node) bool {
+	if n.Kind != model.NodeKindSection {
+		return false
+	}
+	info, ok := importer.ParseSectionNumber(strings.TrimSpace(n.Title))
+	return ok && info.Depth > 2
+}
+
 func LectureTargets(nodes []model.Node) []model.Node {
 	chaptersWithSections := make(map[string]bool)
 	for _, n := range nodes {
-		if n.Kind == model.NodeKindSection && !n.IsFallbackNode && strings.TrimSpace(n.ParentID) != "" {
+		if n.Kind == model.NodeKindSection && !n.IsFallbackNode && strings.TrimSpace(n.ParentID) != "" &&
+			!isLegacySubsectionSectionNode(n) {
 			chaptersWithSections[n.ParentID] = true
 		}
 	}
@@ -39,6 +48,9 @@ func LectureTargets(nodes []model.Node) []model.Node {
 		}
 		switch n.Kind {
 		case model.NodeKindSection:
+			if isLegacySubsectionSectionNode(n) {
+				continue
+			}
 			targets = append(targets, n)
 		case model.NodeKindChapter:
 			if !chaptersWithSections[n.ID] {

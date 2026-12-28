@@ -143,17 +143,24 @@ func (p *Pipeline) RescanCourseFiles(ctx context.Context, req RescanRequest, onP
 		if req.OnlyFallback && len(targets) == 0 {
 			return nil, errors.New(i18n.T("当前课程没有未能解析的文件"))
 		}
-		// If no existing nodes matched raw/ files (e.g. after AI outline planning rewrote SourceFile
-		// to "source.md" or ""), scan all supported files present in raw/ directly.
-		if !req.OnlyFallback && len(targets) == 0 && len(rawEntries) > 0 {
+		// Full rescans must cover every supported raw file, even when several files were merged into
+		// one section node (e.g. standalone 3.4.1/3.4.2 files folded under section 3.4 whose
+		// SourceFile points only at one of them) or when outline planning rewrote SourceFile to
+		// "source.md"/"".
+		if !req.OnlyFallback && len(rawEntries) > 0 {
 			var rawPaths []string
 			for _, e := range rawEntries {
 				if e.IsDir() {
 					continue
 				}
-				if isSupportedImportExt(filepath.Ext(e.Name())) {
-					rawPaths = append(rawPaths, filepath.Join(rawDir, e.Name()))
+				if !isSupportedImportExt(filepath.Ext(e.Name())) {
+					continue
 				}
+				full := filepath.Join(rawDir, e.Name())
+				if _, seen := seenRaw[strings.ToLower(filepath.Clean(full))]; seen {
+					continue
+				}
+				rawPaths = append(rawPaths, full)
 			}
 			for _, rp := range SortAndDedupFiles(rawPaths) {
 				fn := filepath.Base(rp)

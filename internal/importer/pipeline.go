@@ -489,7 +489,7 @@ func appendChunkGroups(mergedLines []string, groups []chunkGroup) ([]string, []f
 			mergedLines = append(mergedLines, "# "+chapterTitle)
 			if meta.role == chunkRoleSection {
 				mergedLines = append(mergedLines, "")
-				mergedLines = append(mergedLines, strings.Split(buildSectionPartMarkdown(ch, meta), "\n")...)
+				mergedLines = append(mergedLines, strings.Split(buildSectionPartMarkdown(ch, meta, true), "\n")...)
 			} else {
 				body := buildChapterPartBody(ch, chapterTitle)
 				if strings.TrimSpace(body) != "" {
@@ -505,13 +505,22 @@ func appendChunkGroups(mergedLines []string, groups []chunkGroup) ([]string, []f
 		// Multiple files belong to the same chapter: emit one shared "# <canonicalTitle>" header
 		// and append each file's sections contiguously underneath it.
 		mergedLines = append(mergedLines, "# "+chapterTitle)
+		emittedSections := make(map[string]bool)
 		for i, ch := range grp.chunks {
 			mergedLines = append(mergedLines, "")
 			partStart := len(mergedLines) + 1
 			meta := grp.metas[i]
 			var partBody string
 			if meta.role == chunkRoleSection {
-				partBody = buildSectionPartMarkdown(ch, meta)
+				emitHeader := true
+				sectionKey := meta.sectionInfo.Section
+				if sectionKey != "" {
+					if emittedSections[sectionKey] {
+						emitHeader = false
+					}
+					emittedSections[sectionKey] = true
+				}
+				partBody = buildSectionPartMarkdown(ch, meta, emitHeader)
 			} else {
 				partBody = buildChapterPartBody(ch, chapterTitle)
 			}
@@ -546,12 +555,18 @@ func buildChapterPartBody(ch parsedChunk, chapterTitle string) string {
 	return strings.TrimSpace(body)
 }
 
-func buildSectionPartMarkdown(ch parsedChunk, meta chunkMeta) string {
+func buildSectionPartMarkdown(ch parsedChunk, meta chunkMeta, emitHeader bool) string {
 	secTitle := strings.TrimSpace(meta.title)
 	if secTitle == "" {
 		secTitle = chunkPrimaryTitle(ch)
 	}
 	partInfo := meta.sectionInfo
+	headerTitle := secTitle
+	if partInfo.Depth > 2 {
+		// A standalone N.M.K subsection file must never render as its own "## N.M.K" section node;
+		// synthesize the parent N.M header and keep the subsection as "### N.M.K ..." inside it.
+		headerTitle = partInfo.Section
+	}
 	secBody := outline.SectionTitleBody(secTitle)
 	lines := strings.Split(ch.content, "\n")
 	out := make([]string, 0, len(lines)+2)
@@ -606,11 +621,22 @@ func buildSectionPartMarkdown(ch parsedChunk, meta chunkMeta) string {
 		}
 	}
 	body := strings.TrimSpace(strings.Join(out, "\n"))
+	if partInfo.Depth > 2 && !outline.ContainsHeading(body, secTitle) {
+		if body == "" {
+			body = "### " + secTitle
+		} else {
+			body = "### " + secTitle + "\n\n" + body
+		}
+	}
 	var b strings.Builder
-	b.WriteString("## ")
-	b.WriteString(secTitle)
-	if body != "" {
-		b.WriteString("\n\n")
+	if emitHeader {
+		b.WriteString("## ")
+		b.WriteString(headerTitle)
+		if body != "" {
+			b.WriteString("\n\n")
+			b.WriteString(body)
+		}
+	} else if body != "" {
 		b.WriteString(body)
 	}
 	return b.String()
@@ -1291,6 +1317,10 @@ func (p *Pipeline) materializeNodes(
 		for _, sec := range ch.Sections {
 			secID := "node_" + randomHexID(6)
 			secContent := sliceLines(mergedLines, sec.StartLine, sec.EndLine)
+			if strings.TrimSpace(secContent) == "" {
+				secContent = fmt.Sprintf("## %s\n", sec.Title)
+			}
+			secContent = outline.NormalizeSubsectionHeadings(secContent)
 			secNode := model.Node{
 				ID:              secID,
 				CourseID:        course.ID,
@@ -1459,9 +1489,10 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 	}
 
 	type sectionDraft struct {
-		title string
-		key   string
-		start int
+		title     string
+		key       string
+		start     int
+		synthetic bool
 	}
 	type chapterDraft struct {
 		title        string
@@ -1504,8 +1535,29 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 					return
 				}
 			}
+			// Standalone N.M.K heading/file without an explicit N.M parent: synthesize the parent
+			// section so the subsection can never become a sibling section node.
+			ch.sections = append(ch.sections, &sectionDraft{
+				title:     info.Section,
+				key:       parentKey,
+				start:     h.line,
+				synthetic: true,
+			})
+			return
 		}
 		key := SectionMergeKey(h.title)
+		if key != "" {
+			for _, sec := range ch.sections {
+				if sec.key == key && sec.synthetic {
+					sec.title = h.title
+					sec.synthetic = false
+					if h.line < sec.start {
+						sec.start = h.line
+					}
+					return
+				}
+			}
+		}
 		if n := len(ch.sections); n > 0 && key != "" && ch.sections[n-1].key == key {
 			// Consecutive repeated section heading (e.g. PDF page header): extend previous section.
 			return
