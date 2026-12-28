@@ -78,10 +78,10 @@ func main() {
 			HideWindowButtons: true,
 			Content:           ui.View(app.View),
 		})
+		app.AttachWindow(win)
 		if err := win.SetIcon(resources.IconPNG); err != nil {
 			log.Printf("set window icon: %v", err)
 		}
-		app.AttachWindow(win)
 	})
 
 	if err := mygo.App.Run(); err != nil {

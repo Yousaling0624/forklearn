@@ -31,6 +31,11 @@ type appCoreState struct {
 	FileDragOver    *ui.Signal[bool]
 	LayoutNarrow    *ui.Signal[bool]
 	WindowMaximized *ui.Signal[bool]
+	// WindowControlsAttached becomes true once AttachWindow or
+	// SetWindowControls provides window controls, so the top bar renders the
+	// custom minimize / maximize-restore / close buttons even when the
+	// controls are attached after the view has already mounted.
+	WindowControlsAttached *ui.Signal[bool]
 
 	WebServerRunning *ui.Signal[bool]
 	WebServerPort    *ui.Signal[string]
@@ -265,29 +270,30 @@ type appStateInit struct {
 func (a *App) initState(in appStateInit) {
 	defaultCollapsed := tree.DefaultCollapsedChapters(in.nodes)
 	a.appCoreState = appCoreState{
-		Courses:          ui.NewSignalFunc(in.courses, coursesEqual),
-		ActiveCourseID:   ui.NewSignal(in.activeCourseID),
-		Nodes:            ui.NewSignalFunc(in.nodes, nodesEqual),
-		ActiveNodeID:     ui.NewSignal(in.activeNodeID),
-		ViewMode:         ui.NewSignal(ViewModeTree),
-		SidebarWidth:     ui.NewSignal[float32](272),
-		DataDir:          ui.NewSignal(in.dataDir),
-		StatusMessage:    ui.NewSignal(""),
-		ErrorMessage:     ui.NewSignal(""),
-		ErrorDetailFor:   ui.NewSignal(""),
-		ErrorHint:        ui.NewSignal(""),
-		ErrorFiles:       ui.NewSignalFunc([]uiErrorFile(nil), nil),
-		ErrorRawLog:      ui.NewSignal(""),
-		ErrorDetailOpen:  ui.NewSignal(false),
-		ErrorRawOpen:     ui.NewSignal(false),
-		FileDragOver:     ui.NewSignal(false),
-		LayoutNarrow:     ui.NewSignal(false),
-		WindowMaximized:  ui.NewSignal(false),
-		WebServerRunning: ui.NewSignal(false),
-		WebServerPort:    ui.NewSignal(defaultWebServerPort),
-		WebServerURL:     ui.NewSignal(""),
-		WebServerError:   ui.NewSignal(""),
-		WebPopoverOpen:   ui.NewSignal(false),
+		Courses:                ui.NewSignalFunc(in.courses, coursesEqual),
+		ActiveCourseID:         ui.NewSignal(in.activeCourseID),
+		Nodes:                  ui.NewSignalFunc(in.nodes, nodesEqual),
+		ActiveNodeID:           ui.NewSignal(in.activeNodeID),
+		ViewMode:               ui.NewSignal(ViewModeTree),
+		SidebarWidth:           ui.NewSignal[float32](272),
+		DataDir:                ui.NewSignal(in.dataDir),
+		StatusMessage:          ui.NewSignal(""),
+		ErrorMessage:           ui.NewSignal(""),
+		ErrorDetailFor:         ui.NewSignal(""),
+		ErrorHint:              ui.NewSignal(""),
+		ErrorFiles:             ui.NewSignalFunc([]uiErrorFile(nil), nil),
+		ErrorRawLog:            ui.NewSignal(""),
+		ErrorDetailOpen:        ui.NewSignal(false),
+		ErrorRawOpen:           ui.NewSignal(false),
+		FileDragOver:           ui.NewSignal(false),
+		LayoutNarrow:           ui.NewSignal(false),
+		WindowMaximized:        ui.NewSignal(false),
+		WindowControlsAttached: ui.NewSignal(false),
+		WebServerRunning:       ui.NewSignal(false),
+		WebServerPort:          ui.NewSignal(defaultWebServerPort),
+		WebServerURL:           ui.NewSignal(""),
+		WebServerError:         ui.NewSignal(""),
+		WebPopoverOpen:         ui.NewSignal(false),
 	}
 	a.appModalState = appModalState{
 		ConfirmOpen:      ui.NewSignal(false),

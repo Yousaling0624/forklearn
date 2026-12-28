@@ -393,6 +393,7 @@ func New(cfgMgr *config.Manager, st *store.Store, opts ...Options) (*App, error)
 		language:           savedLanguage,
 	})
 	if windowControls != nil {
+		a.WindowControlsAttached.Set(true)
 		a.WindowMaximized.Set(windowControls.IsMaximized())
 	}
 

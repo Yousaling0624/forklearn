@@ -75,14 +75,11 @@ var (
 )
 
 func (a *App) renderTopBar() {
-	controls := a.currentWindowControls()
 	barStyle := s.Of(
 		topBarStyle,
 		s.When(a.LayoutNarrow, s.PaddingX(12), s.Gap(6)),
+		s.When(a.WindowControlsAttached, s.PaddingRight(10)),
 	)
-	if controls != nil {
-		barStyle = s.Of(barStyle, s.PaddingRight(10))
-	}
 	ui.Row().DragWindow().Style(barStyle).Children(func() {
 		// Left: Brand mark + Course switcher + Quick New/Import.
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
@@ -278,9 +275,11 @@ func (a *App) renderTopBar() {
 			a.OpenSettingsModal()
 		})
 
-		if controls != nil {
-			a.renderWindowControls(controls)
-		}
+		ui.Show(a.WindowControlsAttached, func() {
+			if a.currentWindowControls() != nil {
+				a.renderWindowControls()
+			}
+		})
 	})
 }
 
