@@ -230,6 +230,10 @@ func (a *App) FitTreeToView() {
 
 // fitTreeCamera updates pan/zoom signals to fit the current visible tree without touching status copy.
 func (a *App) fitTreeCamera() {
+	if a.Tree3DMode.Peek() {
+		a.fitTree3DCamera()
+		return
+	}
 	layout := a.ComputeTreeLayout()
 	w, h := a.canvasSize()
 	panX, panY, zoom := computeFitTransform(layout, w, h)
@@ -301,6 +305,10 @@ func (a *App) CollapseAllChapters() {
 
 // CenterActiveNode pans the canvas so the currently active node sits at the viewport center.
 func (a *App) CenterActiveNode() {
+	if a.Tree3DMode.Peek() {
+		a.centerActiveNode3D()
+		return
+	}
 	layout := a.ComputeTreeLayout()
 	activeID := a.ActiveNodeID.Peek()
 	box, ok := layout.ByID[activeID]
@@ -321,6 +329,10 @@ func (a *App) CenterActiveNode() {
 
 // ZoomTreeBy adjusts the tree canvas zoom by factor around the viewport center.
 func (a *App) ZoomTreeBy(factor float32) {
+	if a.Tree3DMode.Peek() {
+		a.zoomTree3DBy(factor)
+		return
+	}
 	w, h := a.canvasSize()
 	a.zoomTreeAt(factor, w/2, h/2)
 }
@@ -359,8 +371,14 @@ func (a *App) renderTreeCanvas() {
 		ui.Show(func() bool {
 			return a.ActiveCourse.Get().ID != ""
 		}, func() {
-			// Full-bleed GPU ui.Painter Interactive Tree Canvas.
-			a.mountPainterCanvas()
+			// Full-bleed GPU ui.Painter Interactive Tree Canvas (2D or 3D exploration).
+			ui.DynamicOn(a.Tree3DMode.Get, func(explore bool) {
+				if explore {
+					a.mountTree3DCanvas()
+					return
+				}
+				a.mountPainterCanvas()
+			})
 
 			// Unified floating toolbar at the bottom.
 			a.renderUnifiedTreeToolbar()
@@ -464,13 +482,15 @@ func (a *App) renderUnifiedTreeToolbar() {
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(macSeparator), s.NoShrink(true))
 
 		// View / tree layout controls.
-		ui.Button(func() string {
-			if a.TreeOrientation.Get() == tree.OrientationVertical {
-				return i18n.T("切换横向")
-			}
-			return i18n.T("切换竖向")
-		}).Style(btnTextStyle).OnClick(func() {
-			a.ToggleTreeOrientation()
+		ui.Show(func() bool { return !a.Tree3DMode.Get() }, func() {
+			ui.Button(func() string {
+				if a.TreeOrientation.Get() == tree.OrientationVertical {
+					return i18n.T("切换横向")
+				}
+				return i18n.T("切换竖向")
+			}).Style(btnTextStyle).OnClick(func() {
+				a.ToggleTreeOrientation()
+			})
 		})
 		ui.Button(i18n.T("一键展开")).Style(btnTextStyle).OnClick(func() {
 			a.ExpandAllTreeNodes()
@@ -481,8 +501,25 @@ func (a *App) renderUnifiedTreeToolbar() {
 		ui.Button(i18n.T("居中当前")).Style(btnTextStyle).OnClick(func() {
 			a.CenterActiveNode()
 		})
-		ui.Button(i18n.T("适应视图")).Style(btnTextStyle).OnClick(func() {
-			a.FitTreeToView()
+		ui.Show(func() bool { return !a.Tree3DMode.Get() }, func() {
+			ui.Button(i18n.T("适应视图")).Style(btnTextStyle).OnClick(func() {
+				a.FitTreeToView()
+			})
+		})
+		ui.Show(func() bool { return a.Tree3DMode.Get() }, func() {
+			a.renderTree3DToolbarControls()
+		})
+
+		ui.Box().Style(s.Width(1), s.Height(16), s.Background(macSeparator), s.NoShrink(true))
+
+		// 2D / 3D exploration mode toggle.
+		ui.Button(i18n.T("2D")).Style(btnTextStyle, s.When(func() bool { return !a.Tree3DMode.Get() },
+			s.Background(macControlBg), s.TextColor(macTextPrimary))).OnClick(func() {
+			a.SetTree3DMode(false)
+		})
+		ui.Button(i18n.T("3D 探索")).Style(btnTextStyle, s.When(func() bool { return a.Tree3DMode.Get() },
+			s.Background(macSelectionBg), s.TextColor(macAccent))).OnClick(func() {
+			a.SetTree3DMode(true)
 		})
 
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(macSeparator), s.NoShrink(true))
@@ -492,6 +529,9 @@ func (a *App) renderUnifiedTreeToolbar() {
 			a.ZoomTreeBy(1.0 / 1.15)
 		})
 		ui.Text(func() string {
+			if a.Tree3DMode.Get() {
+				return fmt.Sprintf("%d%%", a.tree3DZoomPercentFor(a.Tree3DDist.Get()))
+			}
 			return fmt.Sprintf("%d%%", int(math.Round(float64(a.TreeZoom.Get()*100))))
 		}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(macTextSecondary), s.Width(40), s.TextAlign(s.Center), s.NoShrink(true))
 		ui.Button("+").Style(btnTextStyle).OnClick(func() {
@@ -1156,125 +1196,131 @@ func drawTreeToggle(p *ui.Painter, box tree.NodeBox, sx, sy, zoom float32) {
 }
 
 func (a *App) renderTreeHoverCard() {
-	ui.DynamicOn(func() string {
-		return a.TreeHoverNodeID.Get()
-	}, func(id string) {
-		if id == "" {
+	ui.DynamicOn(a.Tree3DMode.Get, func(explore bool) {
+		if explore {
+			a.renderTree3DCard()
 			return
 		}
-		var node model.Node
-		found := false
-		for _, n := range a.Nodes.Peek() {
-			if n.ID == id {
-				node = n
-				found = true
-				break
+		ui.DynamicOn(func() string {
+			return a.TreeHoverNodeID.Get()
+		}, func(id string) {
+			if id == "" {
+				return
 			}
-		}
-		if !found {
-			return
-		}
-		layout := a.ComputeTreeLayout()
-		box, ok := layout.ByID[id]
-		if !ok {
-			return
-		}
-
-		// Anchor the hover card cleanly ABOVE the hovered node so it never obscures the node.
-		w, h := a.canvasSize()
-		zoom := clampZoom(a.TreeZoom.Peek())
-		panX := a.TreePanX.Peek()
-		panY := a.TreePanY.Peek()
-
-		sx := w/2 + panX + box.X*zoom
-		sy := h/2 + panY + box.Y*zoom
-		sw := box.W * zoom
-		sh := box.H * zoom
-
-		const cardW float32 = 296
-		const gap float32 = 8
-		x := sx + sw/2 - cardW/2
-		if w > 0 && x+cardW > w-16 {
-			x = w - cardW - 16
-		}
-		if x < 16 {
-			x = 16
-		}
-
-		var verticalAttr s.Attr
-		if sy >= 156 || h <= 0 {
-			// Place above the node using Bottom so dynamic card height never overlaps the node.
-			verticalAttr = s.Bottom(h - sy + gap)
-		} else {
-			// Near the top viewport edge: place cleanly below the node.
-			verticalAttr = s.Top(sy + sh + gap)
-		}
-
-		isPendingOrganize := node.IsFallbackNode || node.GenStatus == model.GenStatusFailed
-		dotColor := learnStatusDotColor(node.LearnStatus)
-		if isPendingOrganize {
-			dotColor = macFallbackDot
-		}
-
-		ui.Column().Style(treeHoverCardStyle, s.Left(x), verticalAttr).IgnoreInput(true).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(statusDotBaseStyle, s.Background(dotColor))
-				ui.Text(treeCardMetaLabel(box)).Style(
-					s.FontSize(12),
-					s.FontWeight(s.Weight(400)),
-					s.TextColor(macTextSecondary),
-					s.Grow(1),
-					s.SingleLine(true),
-				)
-				if status := nodeGenStatusLabel(node); status != "" && node.Kind != model.NodeKindFork && !isPendingOrganize {
-					ui.Text(status).Style(s.FontSize(11), s.FontWeight(s.Weight(400)), s.TextColor(macTextTertiary), s.NoShrink(true))
+			var node model.Node
+			found := false
+			for _, n := range a.Nodes.Peek() {
+				if n.ID == id {
+					node = n
+					found = true
+					break
 				}
-			})
-
-			ui.Text(cleanDisplayTitle(node.Title)).Style(
-				s.FontSize(14),
-				s.FontWeight(s.Semibold),
-				s.TextColor(macTextPrimary),
-				s.LineHeight(1.4),
-				s.MaxLines(2),
-			)
-
-			if summary := effectiveNodeSummary(a.Nodes.Peek(), node); strings.TrimSpace(summary) != "" {
-				ui.Text(summary).Style(
-					s.FontSize(13),
-					s.TextColor(macTextSecondary),
-					s.LineHeight(1.6),
-					s.MaxLines(4),
-				)
-			} else if strings.TrimSpace(node.QuoteText) != "" {
-				ui.Text(i18n.Tf("引用：%s", truncateRunes(node.QuoteText, 80))).Style(
-					s.FontSize(13),
-					s.TextColor(macTextSecondary),
-					s.LineHeight(1.6),
-					s.MaxLines(3),
-				)
+			}
+			if !found {
+				return
+			}
+			layout := a.ComputeTreeLayout()
+			box, ok := layout.ByID[id]
+			if !ok {
+				return
 			}
 
-			ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				ui.Text(learnStatusLabel(node.LearnStatus)).Style(
-					s.FontSize(12),
-					s.TextColor(macTextTertiary),
-					s.NoShrink(true),
+			// Anchor the hover card cleanly ABOVE the hovered node so it never obscures the node.
+			w, h := a.canvasSize()
+			zoom := clampZoom(a.TreeZoom.Peek())
+			panX := a.TreePanX.Peek()
+			panY := a.TreePanY.Peek()
+
+			sx := w/2 + panX + box.X*zoom
+			sy := h/2 + panY + box.Y*zoom
+			sw := box.W * zoom
+			sh := box.H * zoom
+
+			const cardW float32 = 296
+			const gap float32 = 8
+			x := sx + sw/2 - cardW/2
+			if w > 0 && x+cardW > w-16 {
+				x = w - cardW - 16
+			}
+			if x < 16 {
+				x = 16
+			}
+
+			var verticalAttr s.Attr
+			if sy >= 156 || h <= 0 {
+				// Place above the node using Bottom so dynamic card height never overlaps the node.
+				verticalAttr = s.Bottom(h - sy + gap)
+			} else {
+				// Near the top viewport edge: place cleanly below the node.
+				verticalAttr = s.Top(sy + sh + gap)
+			}
+
+			isPendingOrganize := node.IsFallbackNode || node.GenStatus == model.GenStatusFailed
+			dotColor := learnStatusDotColor(node.LearnStatus)
+			if isPendingOrganize {
+				dotColor = macFallbackDot
+			}
+
+			ui.Column().Style(treeHoverCardStyle, s.Left(x), verticalAttr).IgnoreInput(true).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(statusDotBaseStyle, s.Background(dotColor))
+					ui.Text(treeCardMetaLabel(box)).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Weight(400)),
+						s.TextColor(macTextSecondary),
+						s.Grow(1),
+						s.SingleLine(true),
+					)
+					if status := nodeGenStatusLabel(node); status != "" && node.Kind != model.NodeKindFork && !isPendingOrganize {
+						ui.Text(status).Style(s.FontSize(11), s.FontWeight(s.Weight(400)), s.TextColor(macTextTertiary), s.NoShrink(true))
+					}
+				})
+
+				ui.Text(cleanDisplayTitle(node.Title)).Style(
+					s.FontSize(14),
+					s.FontWeight(s.Semibold),
+					s.TextColor(macTextPrimary),
+					s.LineHeight(1.4),
+					s.MaxLines(2),
 				)
-				if box.ForkCount > 0 {
-					ui.Text(i18n.Tf("分支 %d", box.ForkCount)).Style(
+
+				if summary := effectiveNodeSummary(a.Nodes.Peek(), node); strings.TrimSpace(summary) != "" {
+					ui.Text(summary).Style(
+						s.FontSize(13),
+						s.TextColor(macTextSecondary),
+						s.LineHeight(1.6),
+						s.MaxLines(4),
+					)
+				} else if strings.TrimSpace(node.QuoteText) != "" {
+					ui.Text(i18n.Tf("引用：%s", truncateRunes(node.QuoteText, 80))).Style(
+						s.FontSize(13),
+						s.TextColor(macTextSecondary),
+						s.LineHeight(1.6),
+						s.MaxLines(3),
+					)
+				}
+
+				ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Text(learnStatusLabel(node.LearnStatus)).Style(
 						s.FontSize(12),
 						s.TextColor(macTextTertiary),
 						s.NoShrink(true),
 					)
-				}
-				if box.ExerciseCount > 0 {
-					ui.Text(i18n.Tf("习题 %d", box.ExerciseCount)).Style(
-						s.FontSize(12),
-						s.TextColor(macTextTertiary),
-						s.NoShrink(true),
-					)
-				}
+					if box.ForkCount > 0 {
+						ui.Text(i18n.Tf("分支 %d", box.ForkCount)).Style(
+							s.FontSize(12),
+							s.TextColor(macTextTertiary),
+							s.NoShrink(true),
+						)
+					}
+					if box.ExerciseCount > 0 {
+						ui.Text(i18n.Tf("习题 %d", box.ExerciseCount)).Style(
+							s.FontSize(12),
+							s.TextColor(macTextTertiary),
+							s.NoShrink(true),
+						)
+					}
+				})
 			})
 		})
 	})

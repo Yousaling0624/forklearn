@@ -165,6 +165,22 @@ type appTreeForkState struct {
 	ForkModalError       *ui.Signal[string]
 	ForkDrawerOpen       *ui.Signal[bool]
 	ForkDrawerWidth      *ui.Signal[float32]
+
+	// 3D exploration mode: orbit camera goal signals, hover/detail card anchor, and view state.
+	Tree3DMode          *ui.Signal[bool]
+	Tree3DYaw           *ui.Signal[float32]
+	Tree3DPitch         *ui.Signal[float32]
+	Tree3DDist          *ui.Signal[float32]
+	Tree3DTargetX       *ui.Signal[float32]
+	Tree3DTargetY       *ui.Signal[float32]
+	Tree3DTargetZ       *ui.Signal[float32]
+	Tree3DOrbit         *ui.Signal[bool]
+	Tree3DDetailID      *ui.Signal[string]
+	Tree3DCardAnchorOn  *ui.Signal[bool]
+	Tree3DCardAnchorX   *ui.Signal[float32]
+	Tree3DCardAnchorTop *ui.Signal[float32]
+	Tree3DCardAnchorBot *ui.Signal[float32]
+	tree3D              tree3DViewState
 }
 
 // QuickAsk annotations, streaming answers, and right-panel selection state.
@@ -381,6 +397,19 @@ func (a *App) initState(in appStateInit) {
 		ForkModalError:       ui.NewSignal(""),
 		ForkDrawerOpen:       ui.NewSignal(false),
 		ForkDrawerWidth:      ui.NewSignal[float32](280),
+		Tree3DMode:           ui.NewSignal(false),
+		Tree3DYaw:            ui.NewSignal(float32(tree.DefaultCameraYaw3D)),
+		Tree3DPitch:          ui.NewSignal(float32(tree.DefaultCameraPitch3D)),
+		Tree3DDist:           ui.NewSignal[float32](1200),
+		Tree3DTargetX:        ui.NewSignal[float32](0),
+		Tree3DTargetY:        ui.NewSignal[float32](0),
+		Tree3DTargetZ:        ui.NewSignal[float32](0),
+		Tree3DOrbit:          ui.NewSignal(false),
+		Tree3DDetailID:       ui.NewSignal(""),
+		Tree3DCardAnchorOn:   ui.NewSignal(false),
+		Tree3DCardAnchorX:    ui.NewSignal[float32](0),
+		Tree3DCardAnchorTop:  ui.NewSignal[float32](0),
+		Tree3DCardAnchorBot:  ui.NewSignal[float32](0),
 	}
 	a.appQuickAskState = appQuickAskState{
 		QuickAsks:              ui.NewSignalFunc(in.quickAsks, quickAsksEqual),

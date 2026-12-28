@@ -226,7 +226,7 @@ func TestStaticIndexAndIcon(t *testing.T) {
 		t.Fatalf("GET / content-type = %q", ct)
 	}
 	html := string(raw)
-	for _, want := range []string{"ForkLearn", "/static/app.js", "/static/app.css"} {
+	for _, want := range []string{"ForkLearn", "/static/app.js", "/static/app.css", "/static/tree3d.js"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing %q", want)
 		}
@@ -251,6 +251,11 @@ func TestStaticIndexAndIcon(t *testing.T) {
 	status, _, raw = doRequest(t, client, http.MethodGet, baseURL+"/static/app.js", nil)
 	if status != http.StatusOK || !strings.Contains(string(raw), "renderMarkdown") {
 		t.Fatalf("GET /static/app.js status=%d len=%d", status, len(raw))
+	}
+
+	status, _, raw = doRequest(t, client, http.MethodGet, baseURL+"/static/tree3d.js", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), "ForkLearnTree3D") {
+		t.Fatalf("GET /static/tree3d.js status=%d len=%d", status, len(raw))
 	}
 }
 

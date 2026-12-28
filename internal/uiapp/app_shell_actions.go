@@ -32,6 +32,9 @@ func (a *App) renderStatusBar() {
 				return msg
 			}
 			if a.ViewMode.Get() == ViewModeTree {
+				if a.Tree3DMode.Get() {
+					return i18n.T("3D 探索：拖拽旋转 · 右键/Shift 平移 · 滚轮缩放 · 双击进入研读")
+				}
 				if a.TreeOrientation.Get() == tree.OrientationVertical {
 					return i18n.T("主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放")
 				}
