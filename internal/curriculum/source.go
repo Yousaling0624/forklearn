@@ -242,6 +242,7 @@ func findHeadingRange(lines []string, title string, kind model.NodeKind) (int, i
 	if want == "" {
 		return 0, 0, false
 	}
+	wantChapterClean := importer.CleanChapterTitle(title)
 	inCode := false
 	matchIdx := -1
 	matchLevel := 0
@@ -266,7 +267,11 @@ func findHeadingRange(lines []string, title string, kind model.NodeKind) (int, i
 			}
 			continue
 		}
-		if normalizeHeadingTitle(hTitle) == want {
+		matched := normalizeHeadingTitle(hTitle) == want
+		if !matched && kind == model.NodeKindChapter {
+			matched = importer.CleanChapterTitle(hTitle) == wantChapterClean
+		}
+		if matched {
 			// Prefer chapter-level match for chapters and section-level match for sections,
 			// but accept exact title match regardless of heading depth.
 			if kind == model.NodeKindChapter && lvl > 2 {
@@ -397,6 +402,11 @@ func ExtractHeadingSkeleton(sourceMD string) ([]SkeletonHeading, int) {
 
 func skeletonHeadingKey(level int, title string) string {
 	if level == 1 {
+		// A top-level numbered section heading (e.g. "# 3.4 ...") is not a chapter heading and
+		// must not be collapsed against "# 第3章 ..." just because both share chapter group ch:3.
+		if importer.IsSectionNumberedTitle(title) {
+			return importer.SectionMergeKey(title)
+		}
 		return importer.ChapterMergeKey(title)
 	}
 	return importer.SectionMergeKey(title)

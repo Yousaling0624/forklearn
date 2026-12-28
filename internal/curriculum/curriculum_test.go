@@ -814,3 +814,214 @@ func TestProgressIgnoresUnbackedQueuedRows(t *testing.T) {
 		t.Fatalf("DB rows left 'queued' without a live queue must not show as running/queued, got %+v", p)
 	}
 }
+
+func compilerPrinciplesSourceMD() string {
+	return strings.Join([]string{
+		"# 第3章 语法分析",
+		"## 3.1 文法与形式语言",
+		"3.1 正文。",
+		"## 3.2 语法分析方法概述",
+		"3.2 正文。",
+		"## 3.3 自上而下分析",
+		"3.3 正文。",
+		"# 3.4 自上而下分析方法",
+		"## 3.4.1 自上而下分析的一般方法",
+		"3.4.1 正文。",
+		"## 3.4.2 递归下降分析",
+		"3.4.2 正文。",
+		"# 3.5 自下而上分析方法",
+		"## 3.5.1 移进-归约分析",
+		"3.5.1 正文。",
+		"# 第5章 语义分析（1）：属性文法和语法制导翻译",
+		"## 5.1 属性文法",
+		"5.1 正文。",
+		"## 5.2 语法制导翻译",
+		"5.2 正文。",
+		"# 5.3 赋值语句的翻译",
+		"## 5.3.1 简单赋值语句的翻译",
+		"5.3.1 正文。",
+		"# 5.4 布尔表达式的翻译",
+		"## 5.4.1 布尔表达式的翻译",
+		"5.4.1 正文。",
+		"# 5.5 控制语句的翻译",
+		"## 5.5.1 控制语句的翻译",
+		"5.5.1 正文。",
+	}, "\n")
+}
+
+func assertCompilerPrinciplesPlan(t *testing.T, outline curriculum.PlannedOutline, nodes []model.Node) {
+	t.Helper()
+	if len(outline.Chapters) != 2 {
+		t.Fatalf("expected 2 chapters (第3章, 第5章), got %d: %+v", len(outline.Chapters), outline.Chapters)
+	}
+	if outline.Chapters[0].Title != "第3章 语法分析" {
+		t.Fatalf("chapter 0 title = %q, want %q", outline.Chapters[0].Title, "第3章 语法分析")
+	}
+	if outline.Chapters[1].Title != "第5章 语义分析" {
+		t.Fatalf("chapter 1 title = %q, want %q", outline.Chapters[1].Title, "第5章 语义分析")
+	}
+	var sec3, sec5 []string
+	for _, s := range outline.Chapters[0].Sections {
+		sec3 = append(sec3, s.Title)
+	}
+	for _, s := range outline.Chapters[1].Sections {
+		sec5 = append(sec5, s.Title)
+	}
+	want3 := []string{"3.1 文法与形式语言", "3.2 语法分析方法概述", "3.3 自上而下分析", "3.4 自上而下分析方法", "3.5 自下而上分析方法"}
+	want5 := []string{"5.1 属性文法", "5.2 语法制导翻译", "5.3 赋值语句的翻译", "5.4 布尔表达式的翻译", "5.5 控制语句的翻译"}
+	if !slices.Equal(sec3, want3) {
+		t.Fatalf("chapter 3 sections = %v, want %v", sec3, want3)
+	}
+	if !slices.Equal(sec5, want5) {
+		t.Fatalf("chapter 5 sections = %v, want %v", sec5, want5)
+	}
+	for _, n := range nodes {
+		if n.Kind == model.NodeKindChapter {
+			for _, bad := range []string{"3.4 自上而下分析方法", "3.5 自下而上分析方法", "5.3 赋值语句的翻译", "5.4 布尔表达式的翻译", "5.5 控制语句的翻译"} {
+				if n.Title == bad {
+					t.Fatalf("misplaced chapter node %q must be folded into its parent chapter", bad)
+				}
+			}
+		}
+	}
+	var sec34, sec53 string
+	for _, n := range nodes {
+		if n.Kind != model.NodeKindSection {
+			continue
+		}
+		switch n.Title {
+		case "3.4 自上而下分析方法":
+			sec34 = n.ContentMD
+		case "5.3 赋值语句的翻译":
+			sec53 = n.ContentMD
+		}
+	}
+	if !strings.Contains(sec34, "3.4.1 正文。") || !strings.Contains(sec34, "3.4.2 正文。") {
+		t.Fatalf("folded section 3.4 lost sub-heading content:\n%s", sec34)
+	}
+	if !strings.Contains(sec53, "5.3.1 正文。") {
+		t.Fatalf("folded section 5.3 lost sub-heading content:\n%s", sec53)
+	}
+}
+
+func TestPlannerFixesNumberedSectionChaptersAndSplitTitleSuffixes(t *testing.T) {
+	st, c := setupTestCourse(t, compilerPrinciplesSourceMD())
+	ctx := context.Background()
+
+	planner := curriculum.NewPlanner(st, func() ai.Engine { return nil })
+	res, err := planner.PlanCourseOutline(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("PlanCourseOutline: %v", err)
+	}
+	if res.UsedAI {
+		t.Fatal("expected deterministic outline")
+	}
+	assertCompilerPrinciplesPlan(t, res.Outline, res.Nodes)
+	if len(res.TargetNodeIDs) != 10 {
+		t.Fatalf("expected 10 section lecture targets, got %d: %v", len(res.TargetNodeIDs), res.TargetNodeIDs)
+	}
+}
+
+func TestPlannerFoldsAIMisplacedSectionChapters(t *testing.T) {
+	st, c := setupTestCourse(t, compilerPrinciplesSourceMD())
+	ctx := context.Background()
+
+	eng := &mockEngine{
+		id: "mock:planner-compiler",
+		structFn: func(ctx context.Context, req ai.StructuredRequest) (string, error) {
+			return `{
+				"course_title": "编译原理",
+				"summary": "语法分析与语义分析。",
+				"objectives": ["掌握语法分析", "理解语义分析"],
+				"chapters": [
+					{
+						"title": "第3章 语法分析",
+						"summary": "语法分析",
+						"objectives": ["理解文法"],
+						"start_line": 1,
+						"end_line": 7,
+						"sections": [
+							{"title": "3.1 文法与形式语言", "summary": "文法", "objectives": ["掌握文法"], "start_line": 2, "end_line": 3},
+							{"title": "3.2 语法分析方法概述", "summary": "概述", "objectives": ["了解方法"], "start_line": 4, "end_line": 5},
+							{"title": "3.3 自上而下分析", "summary": "自上而下", "objectives": ["掌握自上而下"], "start_line": 6, "end_line": 7}
+						]
+					},
+					{
+						"title": "3.4 自上而下分析方法",
+						"summary": "自上而下分析方法",
+						"objectives": ["掌握递归下降"],
+						"start_line": 8,
+						"end_line": 12,
+						"sections": [
+							{"title": "3.4.1 自上而下分析的一般方法", "summary": "一般方法", "objectives": ["了解"], "start_line": 9, "end_line": 10},
+							{"title": "3.4.2 递归下降分析", "summary": "递归下降", "objectives": ["掌握"], "start_line": 11, "end_line": 12}
+						]
+					},
+					{
+						"title": "3.5 自下而上分析方法",
+						"summary": "自下而上分析方法",
+						"objectives": ["掌握 LR"],
+						"start_line": 13,
+						"end_line": 15,
+						"sections": [
+							{"title": "3.5.1 移进-归约分析", "summary": "移进归约", "objectives": ["理解"], "start_line": 14, "end_line": 15}
+						]
+					},
+					{
+						"title": "第5章 语义分析（1）：属性文法和语法制导翻译",
+						"summary": "语义分析",
+						"objectives": ["理解属性文法"],
+						"start_line": 16,
+						"end_line": 20,
+						"sections": [
+							{"title": "5.1 属性文法", "summary": "属性文法", "objectives": ["掌握"], "start_line": 17, "end_line": 18},
+							{"title": "5.2 语法制导翻译", "summary": "语法制导翻译", "objectives": ["掌握"], "start_line": 19, "end_line": 20}
+						]
+					},
+					{
+						"title": "5.3 赋值语句的翻译",
+						"summary": "赋值语句",
+						"objectives": ["掌握赋值翻译"],
+						"start_line": 21,
+						"end_line": 23,
+						"sections": [
+							{"title": "5.3.1 简单赋值语句的翻译", "summary": "简单赋值", "objectives": ["理解"], "start_line": 22, "end_line": 23}
+						]
+					},
+					{
+						"title": "5.4 布尔表达式的翻译",
+						"summary": "布尔表达式",
+						"objectives": ["掌握布尔翻译"],
+						"start_line": 24,
+						"end_line": 26,
+						"sections": [
+							{"title": "5.4.1 布尔表达式的翻译", "summary": "布尔翻译", "objectives": ["理解"], "start_line": 25, "end_line": 26}
+						]
+					},
+					{
+						"title": "5.5 控制语句的翻译",
+						"summary": "控制语句",
+						"objectives": ["掌握控制语句翻译"],
+						"start_line": 27,
+						"end_line": 29,
+						"sections": [
+							{"title": "5.5.1 控制语句的翻译", "summary": "控制翻译", "objectives": ["理解"], "start_line": 28, "end_line": 29}
+						]
+					}
+				]
+			}`, nil
+		},
+	}
+	planner := curriculum.NewPlanner(st, func() ai.Engine { return eng })
+	res, err := planner.PlanCourseOutline(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("PlanCourseOutline: %v", err)
+	}
+	if !res.UsedAI {
+		t.Fatal("expected UsedAI=true")
+	}
+	assertCompilerPrinciplesPlan(t, res.Outline, res.Nodes)
+	if len(res.TargetNodeIDs) != 10 {
+		t.Fatalf("expected 10 section lecture targets, got %d: %v", len(res.TargetNodeIDs), res.TargetNodeIDs)
+	}
+}

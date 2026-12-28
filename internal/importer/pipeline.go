@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"forklearn/internal/i18n"
 	"forklearn/internal/model"
+	"forklearn/internal/outline"
 	"forklearn/internal/runtimeenv"
 	"forklearn/internal/store"
 )
@@ -107,10 +110,26 @@ type parsedChunk struct {
 	content  string
 }
 
+type parsedChunkRole int
+
+const (
+	chunkRoleChapter parsedChunkRole = iota
+	chunkRoleSection
+)
+
+type chunkMeta struct {
+	role        parsedChunkRole
+	title       string
+	chapterKey  string
+	chapterNum  int
+	sectionInfo outline.SectionNumberInfo
+}
+
 type chunkGroup struct {
 	key            string
 	canonicalTitle string
 	chunks         []parsedChunk
+	metas          []chunkMeta
 }
 
 type fileSpan struct {
@@ -127,49 +146,306 @@ func chunkPrimaryTitle(ch parsedChunk) string {
 	return first
 }
 
+func classifyParsedChunk(ch parsedChunk) chunkMeta {
+	_, firstHeading := countTopLevelHeadings(ch.content)
+	heading := strings.TrimSpace(firstHeading)
+	stem := strings.TrimSpace(ch.title)
+	if heading != "" {
+		if outline.IsChapterTitle(heading) {
+			return chapterChunkMeta(heading)
+		}
+		if info, ok := outline.ParseSectionNumber(heading); ok {
+			return sectionChunkMeta(heading, info)
+		}
+	}
+	if stem != "" {
+		if outline.IsChapterTitle(stem) {
+			return chapterChunkMeta(stem)
+		}
+		if info, ok := outline.ParseSectionNumber(stem); ok {
+			return sectionChunkMeta(stem, info)
+		}
+	}
+	if heading != "" {
+		return chapterChunkMeta(heading)
+	}
+	if title, info, ok := firstNumberedSubheading(ch.content); ok {
+		return sectionChunkMeta(title, info)
+	}
+	return chapterChunkMeta(stem)
+}
+
+func chapterChunkMeta(title string) chunkMeta {
+	num, _ := outline.ChapterNumber(title)
+	return chunkMeta{
+		role:       chunkRoleChapter,
+		title:      title,
+		chapterKey: outline.ChapterMergeKey(title),
+		chapterNum: num,
+	}
+}
+
+func sectionChunkMeta(title string, info outline.SectionNumberInfo) chunkMeta {
+	return chunkMeta{
+		role:        chunkRoleSection,
+		title:       title,
+		chapterKey:  fmt.Sprintf("ch:%d", info.Chapter),
+		chapterNum:  info.Chapter,
+		sectionInfo: info,
+	}
+}
+
+func firstNumberedSubheading(md string) (string, outline.SectionNumberInfo, bool) {
+	inFence := false
+	for _, line := range strings.Split(md, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		lvl, title, ok := parseMarkdownHeadingLine(trimmed)
+		if !ok || lvl < 2 {
+			continue
+		}
+		if info, isNum := outline.ParseSectionNumber(title); isNum {
+			return title, info, true
+		}
+	}
+	return "", outline.SectionNumberInfo{}, false
+}
+
+func firstNumberedHeadingInContent(md string) (outline.SectionNumberInfo, bool) {
+	inFence := false
+	for _, line := range strings.Split(md, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		_, title, ok := parseMarkdownHeadingLine(trimmed)
+		if !ok {
+			continue
+		}
+		if info, isNum := outline.ParseSectionNumber(title); isNum {
+			return info, true
+		}
+	}
+	return outline.SectionNumberInfo{}, false
+}
+
+func topLevelHeadings(md string) []string {
+	var out []string
+	inFence := false
+	for _, line := range strings.Split(md, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if !inFence && strings.HasPrefix(trimmed, "# ") {
+			out = append(out, strings.TrimSpace(strings.TrimPrefix(trimmed, "# ")))
+		}
+	}
+	return out
+}
+
+// isMergeableSectionFile reports whether a multi-top-level-heading file is actually a single
+// section part with repeated page-header headings (or multiple numbered sections of one chapter).
+func isMergeableSectionFile(ch parsedChunk, meta chunkMeta) bool {
+	if meta.role != chunkRoleSection || meta.chapterNum <= 0 {
+		return false
+	}
+	headings := topLevelHeadings(ch.content)
+	if len(headings) == 0 {
+		return false
+	}
+	for _, h := range headings {
+		if outline.IsChapterTitle(h) {
+			return false
+		}
+		info, ok := outline.ParseSectionNumber(h)
+		if !ok || info.Chapter != meta.chapterNum {
+			return false
+		}
+	}
+	return true
+}
+
+func isChapterGroupKey(key string) bool {
+	return strings.HasPrefix(key, "ch:")
+}
+
+func parseChapterKey(key string) (int, bool) {
+	if !isChapterGroupKey(key) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(key, "ch:"))
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 // groupParsedChunks groups split files that belong to the same chapter (preserving first-seen order).
+// Section-numbered files such as "3.4 自上而下分析方法" are grouped into chapter N as well.
 func groupParsedChunks(chunks []parsedChunk) []chunkGroup {
 	var groups []chunkGroup
 	groupIdxByKey := make(map[string]int)
 	for _, ch := range chunks {
-		topCount, firstHeading := countTopLevelHeadings(ch.content)
-		if topCount > 1 {
+		meta := classifyParsedChunk(ch)
+		topCount, _ := countTopLevelHeadings(ch.content)
+		if topCount > 1 && !isMergeableSectionFile(ch, meta) {
 			// Multi-chapter file (e.g. full textbook): keep intact without merging into another group.
-			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}})
+			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}, metas: []chunkMeta{meta}})
 			continue
 		}
-		primaryTitle := firstHeading
-		if primaryTitle == "" {
-			primaryTitle = ch.title
+		key := meta.chapterKey
+		if key == "" {
+			key = outline.ChapterMergeKey(meta.title)
 		}
-		key := chapterMergeKey(primaryTitle)
 		if key != "" {
 			if gi, exists := groupIdxByKey[key]; exists {
 				groups[gi].chunks = append(groups[gi].chunks, ch)
+				groups[gi].metas = append(groups[gi].metas, meta)
 				continue
 			}
 			groupIdxByKey[key] = len(groups)
-			groups = append(groups, chunkGroup{key: key, chunks: []parsedChunk{ch}})
+			groups = append(groups, chunkGroup{key: key, chunks: []parsedChunk{ch}, metas: []chunkMeta{meta}})
 		} else {
-			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}})
+			groups = append(groups, chunkGroup{chunks: []parsedChunk{ch}, metas: []chunkMeta{meta}})
 		}
 	}
 	for gi := range groups {
 		grp := &groups[gi]
-		if len(grp.chunks) == 0 {
-			continue
-		}
+		sortGroupChunks(grp)
+		grp.canonicalTitle = canonicalGroupTitle(grp)
+	}
+	sortGroupsForOutline(groups)
+	return groups
+}
+
+func canonicalGroupTitle(grp *chunkGroup) string {
+	if grp == nil || len(grp.chunks) == 0 {
+		return ""
+	}
+	if !isChapterGroupKey(grp.key) {
 		if len(grp.chunks) == 1 {
-			grp.canonicalTitle = chunkPrimaryTitle(grp.chunks[0])
-			continue
+			return chunkPrimaryTitle(grp.chunks[0])
 		}
 		titles := make([]string, len(grp.chunks))
 		for i, ch := range grp.chunks {
 			titles[i] = chunkPrimaryTitle(ch)
 		}
-		grp.canonicalTitle = canonicalChapterTitle(titles)
+		return outline.CanonicalChapterTitle(titles)
 	}
-	return groups
+	var chapterTitles []string
+	chapterNum := 0
+	for i := range grp.chunks {
+		meta := grp.metas[i]
+		if meta.role == chunkRoleSection {
+			if chapterNum == 0 {
+				chapterNum = meta.chapterNum
+			}
+			continue
+		}
+		if strings.TrimSpace(meta.title) != "" {
+			chapterTitles = append(chapterTitles, meta.title)
+		}
+	}
+	if len(chapterTitles) > 0 {
+		return outline.CanonicalChapterTitle(chapterTitles)
+	}
+	if chapterNum == 0 {
+		if n, ok := parseChapterKey(grp.key); ok {
+			chapterNum = n
+		}
+	}
+	if chapterNum > 0 {
+		return outline.ChapterTitleForNumber(chapterNum)
+	}
+	if len(grp.chunks) == 1 {
+		return chunkPrimaryTitle(grp.chunks[0])
+	}
+	return ""
+}
+
+func sortGroupChunks(grp *chunkGroup) {
+	if len(grp.chunks) < 2 || !isChapterGroupKey(grp.key) {
+		return
+	}
+	type sortItem struct {
+		idx   int
+		comps []int
+		title string
+		role  parsedChunkRole
+	}
+	items := make([]sortItem, len(grp.chunks))
+	for i, ch := range grp.chunks {
+		meta := grp.metas[i]
+		var comps []int
+		if meta.role == chunkRoleSection {
+			comps = append(comps, meta.sectionInfo.Components...)
+		} else if info, ok := firstNumberedHeadingInContent(ch.content); ok {
+			comps = append(comps, info.Components...)
+		} else {
+			comps = []int{meta.chapterNum, 0}
+		}
+		items[i] = sortItem{idx: i, comps: comps, title: chunkPrimaryTitle(ch), role: meta.role}
+	}
+	sort.SliceStable(items, func(a, b int) bool {
+		if cmp := compareIntSlices(items[a].comps, items[b].comps); cmp != 0 {
+			return cmp < 0
+		}
+		if items[a].role != items[b].role {
+			return items[a].role == chunkRoleChapter
+		}
+		if items[a].title != items[b].title {
+			return CompareNatural(items[a].title, items[b].title) < 0
+		}
+		return items[a].idx < items[b].idx
+	})
+	newChunks := make([]parsedChunk, len(grp.chunks))
+	newMetas := make([]chunkMeta, len(grp.metas))
+	for pos, it := range items {
+		newChunks[pos] = grp.chunks[it.idx]
+		newMetas[pos] = grp.metas[it.idx]
+	}
+	grp.chunks = newChunks
+	grp.metas = newMetas
+}
+
+func compareIntSlices(a, b []int) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
+}
+
+func sortGroupsForOutline(groups []chunkGroup) {
+	sort.SliceStable(groups, func(i, j int) bool {
+		return CompareNatural(groups[i].canonicalTitle, groups[j].canonicalTitle) < 0
+	})
 }
 
 // appendChunkGroups appends grouped chunks to mergedLines as Markdown and returns the
@@ -177,7 +453,11 @@ func groupParsedChunks(chunks []parsedChunk) []chunkGroup {
 func appendChunkGroups(mergedLines []string, groups []chunkGroup) ([]string, []fileSpan) {
 	var newSpans []fileSpan
 	for _, grp := range groups {
-		if len(grp.chunks) == 1 {
+		if len(grp.chunks) == 0 {
+			continue
+		}
+		if len(grp.chunks) == 1 && !isChapterGroupKey(grp.key) {
+			// Standalone generic chunk (or multi-chapter file): preserve content as-is.
 			ch := grp.chunks[0]
 			if len(mergedLines) > 0 {
 				mergedLines = append(mergedLines, "")
@@ -194,37 +474,146 @@ func appendChunkGroups(mergedLines []string, groups []chunkGroup) ([]string, []f
 			continue
 		}
 
-		// Multiple files belong to the same chapter: emit one shared "# <canonicalTitle>" header
-		// and append each file's sections contiguously underneath it.
+		chapterTitle := grp.canonicalTitle
+		if chapterTitle == "" && len(grp.chunks) > 0 {
+			chapterTitle = chunkPrimaryTitle(grp.chunks[0])
+		}
 		if len(mergedLines) > 0 {
 			mergedLines = append(mergedLines, "")
 		}
-		chapterTitle := grp.canonicalTitle
-		if chapterTitle == "" {
-			chapterTitle = chunkPrimaryTitle(grp.chunks[0])
-		}
-		mergedLines = append(mergedLines, "# "+chapterTitle)
 
-		for _, ch := range grp.chunks {
-			mergedLines = append(mergedLines, "")
-			partStart := len(mergedLines) + 1
-			partBody := stripFirstTopLevelHeading(ch.content)
-			if !hasSecondLevelHeading(partBody) {
-				subTitle := strings.TrimSpace(ch.title)
-				if _, firstH := countTopLevelHeadings(ch.content); firstH != "" {
-					subTitle = firstH
-				}
-				if subTitle != "" && !strings.EqualFold(subTitle, chapterTitle) {
-					partBody = fmt.Sprintf("## %s\n\n%s", subTitle, partBody)
+		if len(grp.chunks) == 1 {
+			ch := grp.chunks[0]
+			meta := grp.metas[0]
+			startLine := len(mergedLines) + 1
+			mergedLines = append(mergedLines, "# "+chapterTitle)
+			if meta.role == chunkRoleSection {
+				mergedLines = append(mergedLines, "")
+				mergedLines = append(mergedLines, strings.Split(buildSectionPartMarkdown(ch, meta), "\n")...)
+			} else {
+				body := buildChapterPartBody(ch, chapterTitle)
+				if strings.TrimSpace(body) != "" {
+					mergedLines = append(mergedLines, "")
+					mergedLines = append(mergedLines, strings.Split(body, "\n")...)
 				}
 			}
-			partLines := strings.Split(partBody, "\n")
-			mergedLines = append(mergedLines, partLines...)
+			endLine := len(mergedLines)
+			newSpans = append(newSpans, fileSpan{fileName: ch.fileName, startLine: startLine, endLine: endLine})
+			continue
+		}
+
+		// Multiple files belong to the same chapter: emit one shared "# <canonicalTitle>" header
+		// and append each file's sections contiguously underneath it.
+		mergedLines = append(mergedLines, "# "+chapterTitle)
+		for i, ch := range grp.chunks {
+			mergedLines = append(mergedLines, "")
+			partStart := len(mergedLines) + 1
+			meta := grp.metas[i]
+			var partBody string
+			if meta.role == chunkRoleSection {
+				partBody = buildSectionPartMarkdown(ch, meta)
+			} else {
+				partBody = buildChapterPartBody(ch, chapterTitle)
+			}
+			if strings.TrimSpace(partBody) != "" {
+				mergedLines = append(mergedLines, strings.Split(partBody, "\n")...)
+			}
 			partEnd := len(mergedLines)
 			newSpans = append(newSpans, fileSpan{fileName: ch.fileName, startLine: partStart, endLine: partEnd})
 		}
 	}
 	return mergedLines, newSpans
+}
+
+func buildChapterPartBody(ch parsedChunk, chapterTitle string) string {
+	body := stripFirstTopLevelHeading(ch.content)
+	_, firstH := countTopLevelHeadings(ch.content)
+
+	subTitle := ""
+	switch {
+	case firstH != "" && outline.IsChapterTitle(firstH):
+		_, subTitle = outline.SplitChapterTitle(firstH)
+	case firstH != "":
+		subTitle = strings.TrimSpace(firstH)
+	case outline.IsChapterTitle(ch.title):
+		_, subTitle = outline.SplitChapterTitle(ch.title)
+	default:
+		subTitle = strings.TrimSpace(ch.title)
+	}
+	if !hasSecondLevelHeading(body) && subTitle != "" && !strings.EqualFold(subTitle, chapterTitle) && !strings.Contains(body, subTitle) {
+		body = fmt.Sprintf("## %s\n\n%s", subTitle, body)
+	}
+	return strings.TrimSpace(body)
+}
+
+func buildSectionPartMarkdown(ch parsedChunk, meta chunkMeta) string {
+	secTitle := strings.TrimSpace(meta.title)
+	if secTitle == "" {
+		secTitle = chunkPrimaryTitle(ch)
+	}
+	partInfo := meta.sectionInfo
+	secBody := outline.SectionTitleBody(secTitle)
+	lines := strings.Split(ch.content, "\n")
+	out := make([]string, 0, len(lines)+2)
+	inFence := false
+	for _, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			out = append(out, raw)
+			continue
+		}
+		if inFence {
+			out = append(out, raw)
+			continue
+		}
+		lvl, title, ok := parseMarkdownHeadingLine(trimmed)
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		hInfo, hNum := outline.ParseSectionNumber(title)
+		switch {
+		case lvl <= 2 && hNum && hInfo.Chapter == partInfo.Chapter && hInfo.Section == partInfo.Section && hInfo.Depth == 2:
+			// Duplicate top-level section heading (original file title or repeated page header).
+			continue
+		case lvl <= 2 && hNum && hInfo.Chapter == partInfo.Chapter && hInfo.Section != partInfo.Section:
+			// A different numbered section embedded in the same file: keep it as a section.
+			out = append(out, "## "+title)
+			continue
+		case lvl <= 2 && hNum && hInfo.Chapter == partInfo.Chapter && hInfo.Section == partInfo.Section && hInfo.Depth > 2:
+			// Sub-heading such as "3.4.1": fold inside the parent section.
+			out = append(out, "### "+title)
+			continue
+		case lvl <= 2 && hNum && hInfo.Chapter != partInfo.Chapter:
+			out = append(out, "### "+title)
+			continue
+		case lvl == 1 && outline.IsChapterTitle(title):
+			if outline.ChapterMergeKey(title) == meta.chapterKey {
+				continue
+			}
+			out = append(out, "### "+title)
+			continue
+		case lvl <= 2:
+			if lvl == 1 && secBody != "" && normalizeHeadingKey(outline.SectionTitleBody(title)) == normalizeHeadingKey(secBody) {
+				continue
+			}
+			// Unnumbered sub-heading inside a section file: fold into the section body.
+			out = append(out, "### "+title)
+			continue
+		default:
+			out = append(out, raw)
+		}
+	}
+	body := strings.TrimSpace(strings.Join(out, "\n"))
+	var b strings.Builder
+	b.WriteString("## ")
+	b.WriteString(secTitle)
+	if body != "" {
+		b.WriteString("\n\n")
+		b.WriteString(body)
+	}
+	return b.String()
 }
 
 // Pipeline executes multi-format document imports, merging, slicing, and SQLite node creation.
@@ -1075,21 +1464,95 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 		start int
 	}
 	type chapterDraft struct {
-		title    string
-		key      string
-		start    int
-		sections []*sectionDraft
+		title        string
+		key          string
+		start        int
+		chapterNum   int
+		hasRealTitle bool
+		sections     []*sectionDraft
 	}
 	var chapters []*chapterDraft
 	var current *chapterDraft
+	chapterByKey := make(map[string]*chapterDraft)
+
+	findOrCreateChapterForNumber := func(n, line int) *chapterDraft {
+		key := fmt.Sprintf("ch:%d", n)
+		if ch, ok := chapterByKey[key]; ok {
+			if line < ch.start {
+				ch.start = line
+			}
+			return ch
+		}
+		ch := &chapterDraft{
+			title:      outline.ChapterTitleForNumber(n),
+			key:        key,
+			start:      line,
+			chapterNum: n,
+		}
+		chapters = append(chapters, ch)
+		chapterByKey[key] = ch
+		return ch
+	}
+
+	addSectionHit := func(ch *chapterDraft, h outlineHeadingHit, info outline.SectionNumberInfo) {
+		if info.Depth > 2 {
+			parentKey := "num:" + info.Section
+			for _, sec := range ch.sections {
+				if sec.key == parentKey {
+					// Fold sub-headings such as "3.4.1" into their parent section; their lines stay
+					// inside the parent section's span and content.
+					return
+				}
+			}
+		}
+		key := SectionMergeKey(h.title)
+		if n := len(ch.sections); n > 0 && key != "" && ch.sections[n-1].key == key {
+			// Consecutive repeated section heading (e.g. PDF page header): extend previous section.
+			return
+		}
+		ch.sections = append(ch.sections, &sectionDraft{title: h.title, key: key, start: h.line})
+	}
+
 	for _, h := range filtered {
 		if h.level == 1 {
-			key := chapterMergeKey(h.title)
-			if current != nil && key != "" && current.key == key {
-				// Repeated chapter heading (split file / page header): merge into current chapter.
+			title := strings.TrimSpace(h.title)
+			if info, ok := outline.ParseSectionNumber(title); ok && info.Depth >= 2 {
+				// Section-numbered top-level heading such as "3.4 自上而下分析方法": belongs to chapter N.
+				ch := findOrCreateChapterForNumber(info.Chapter, h.line)
+				current = ch
+				addSectionHit(ch, h, info)
 				continue
 			}
-			ch := &chapterDraft{title: h.title, key: key, start: h.line}
+			key := chapterMergeKey(title)
+			cleaned := outline.CleanChapterTitle(title)
+			if key != "" {
+				if existing, ok := chapterByKey[key]; ok {
+					if (!existing.hasRealTitle || outline.IsBareChapterTitle(existing.title)) &&
+						cleaned != "" && !outline.IsBareChapterTitle(cleaned) {
+						existing.title = cleaned
+						existing.hasRealTitle = true
+					}
+					if h.line < existing.start {
+						existing.start = h.line
+					}
+					current = existing
+					continue
+				}
+				ch := &chapterDraft{
+					title:        cleaned,
+					key:          key,
+					start:        h.line,
+					hasRealTitle: !outline.IsBareChapterTitle(cleaned),
+				}
+				if n, ok := outline.ChapterNumber(cleaned); ok {
+					ch.chapterNum = n
+				}
+				chapters = append(chapters, ch)
+				chapterByKey[key] = ch
+				current = ch
+				continue
+			}
+			ch := &chapterDraft{title: cleaned, key: key, start: h.line}
 			chapters = append(chapters, ch)
 			current = ch
 			continue
@@ -1098,12 +1561,20 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 			current = &chapterDraft{title: i18n.T("导入章节"), start: baseLine}
 			chapters = append(chapters, current)
 		}
-		key := SectionMergeKey(h.title)
+		title := strings.TrimSpace(h.title)
+		if info, ok := outline.ParseSectionNumber(title); ok && info.Depth >= 2 {
+			if current.chapterNum > 0 && info.Chapter != current.chapterNum {
+				current = findOrCreateChapterForNumber(info.Chapter, h.line)
+			}
+			addSectionHit(current, h, info)
+			continue
+		}
+		key := SectionMergeKey(title)
 		if n := len(current.sections); n > 0 && key != "" && current.sections[n-1].key == key {
 			// Consecutive repeated section heading (e.g. PDF page header): extend previous section.
 			continue
 		}
-		current.sections = append(current.sections, &sectionDraft{title: h.title, key: key, start: h.line})
+		current.sections = append(current.sections, &sectionDraft{title: title, key: key, start: h.line})
 	}
 
 	out := make([]OutlineEntry, 0, len(chapters))
@@ -1150,8 +1621,12 @@ func extractChaptersWithLines(lines []string, baseLine int, sourceForLine func(i
 			kept = append(kept, sec)
 		}
 
+		chapterTitle := outline.CleanChapterTitle(ch.title)
+		if chapterTitle == "" {
+			chapterTitle = ch.title
+		}
 		entry := OutlineEntry{
-			Title:      ch.title,
+			Title:      chapterTitle,
 			Kind:       model.NodeKindChapter,
 			SourceFile: sourceForLine(ch.start),
 			StartLine:  ch.start,
