@@ -29,6 +29,7 @@ func (a *App) SelectCourse(targetCourseID string, selectNodeID string) {
 	a.ActiveCourseID.Set(targetCourseID)
 	a.ErrorMessage.Set("")
 	a.TreeCollapsed.Set(map[string]bool{})
+	a.OutlineCollapsed.Set(map[string]bool{})
 	a.TreePanX.Set(0)
 	a.TreePanY.Set(0)
 	a.TreeZoom.Set(1.0)
@@ -57,6 +58,7 @@ func (a *App) SelectCourse(targetCourseID string, selectNodeID string) {
 			if selectNodeID != "" && hasNodeID(nodes, selectNodeID) {
 				chosenID = selectNodeID
 			}
+			a.applyDefaultCollapse(nodes, chosenID)
 			a.SelectNode(chosenID)
 			a.RefreshLectureProgressAsync(targetCourseID)
 		})
@@ -136,6 +138,7 @@ func (a *App) SubmitNewCourse() {
 			a.ActiveCourseID.Set(courseID)
 			a.Nodes.Set(nodes)
 			a.ActiveNodeID.Set(rootID)
+			a.applyDefaultCollapse(nodes, rootID)
 			a.StatusMessage.Set(i18n.Tf("已创建课程：%s", title))
 			a.ErrorMessage.Set("")
 		})
@@ -197,6 +200,7 @@ func (a *App) ConfirmDeleteActiveCourse() {
 			a.ActiveCourseID.Set(nextCourseID)
 			a.Nodes.Set(nextNodes)
 			a.ActiveNodeID.Set(nextNodeID)
+			a.applyDefaultCollapse(nextNodes, nextNodeID)
 			a.StatusMessage.Set(i18n.Tf("已删除课程：%s", course.Title))
 			a.ErrorMessage.Set("")
 		})
@@ -320,6 +324,7 @@ func (a *App) ChooseDataDir() {
 			a.ActiveCourseID.Set(nextCourseID)
 			a.Nodes.Set(nextNodes)
 			a.ActiveNodeID.Set(nextNodeID)
+			a.applyDefaultCollapse(nextNodes, nextNodeID)
 			if reboundAIMgr != nil && !aiRefreshFailed {
 				a.CLIStatuses.Set(refreshedClis)
 				a.AIProviders.Set(refreshedProvs)

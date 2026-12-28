@@ -138,11 +138,12 @@ func (a *App) startImportAsync(req importer.ImportRequest, isPasted bool) {
 			a.ActiveCourseID.Set(res.Course.ID)
 			if nodesErr == nil {
 				a.Nodes.Set(nodes)
+				activeID := pickDefaultNodeID(nodes)
 				if len(res.CreatedNodes) > 0 {
-					a.ActiveNodeID.Set(res.CreatedNodes[0].ID)
-				} else {
-					a.ActiveNodeID.Set(pickDefaultNodeID(nodes))
+					activeID = res.CreatedNodes[0].ID
 				}
+				a.ActiveNodeID.Set(activeID)
+				a.applyDefaultCollapse(nodes, activeID)
 			}
 			a.RefreshLectureProgressAsync(res.Course.ID)
 			// Auto-trigger Stage-1 AI outline planning after a clean import when an online AI engine is ready,
@@ -314,11 +315,15 @@ func (a *App) startRescanAsync(req importer.RescanRequest) {
 			a.StatusMessage.Set(summary)
 			if nodesErr == nil {
 				a.Nodes.Set(nodes)
+				activeID := a.ActiveNodeID.Peek()
 				if req.OnlyNodeID != "" {
-					a.ActiveNodeID.Set(req.OnlyNodeID)
+					activeID = req.OnlyNodeID
+					a.ActiveNodeID.Set(activeID)
 				} else if res.UpdatedNodeID != "" {
-					a.ActiveNodeID.Set(res.UpdatedNodeID)
+					activeID = res.UpdatedNodeID
+					a.ActiveNodeID.Set(activeID)
 				}
+				a.applyDefaultCollapse(nodes, activeID)
 			}
 			a.RefreshLectureProgressAsync(res.Course.ID)
 		})

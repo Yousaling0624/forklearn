@@ -10,17 +10,21 @@ import (
 
 // Card geometry constants in logical canvas coordinates (DIPs).
 const (
-	RootWidth    float32 = 252
-	RootHeight   float32 = 64
-	NodeWidth    float32 = 228
-	NodeHeight   float32 = 58
-	ForkWidth    float32 = 212
-	ForkHeight   float32 = 52
-	SiblingGapX  float32 = 30
-	ChapterGapX  float32 = 48
-	TrunkOffsetY float32 = 96
-	LevelGapY    float32 = 64
-	ToggleSize   float32 = 18
+	RootWidth     float32 = 268
+	RootHeight    float32 = 78
+	ChapterWidth  float32 = 248
+	ChapterHeight float32 = 76
+	SectionWidth  float32 = 232
+	SectionHeight float32 = 66
+	NodeWidth     float32 = SectionWidth
+	NodeHeight    float32 = SectionHeight
+	ForkWidth     float32 = 220
+	ForkHeight    float32 = 62
+	SiblingGapX   float32 = 40
+	ChapterGapX   float32 = 64
+	TrunkOffsetY  float32 = 112
+	LevelGapY     float32 = 76
+	ToggleSize    float32 = 24
 )
 
 // LayoutOptions controls visibility, active-path highlighting, and badge counts.
@@ -53,6 +57,9 @@ type NodeBox struct {
 	ForkCount           int // total descendant fork nodes under this node
 	DirectExerciseCount int // exercises directly attached to this node
 	ExerciseCount       int // exercises on this node plus all its descendants
+	ChapterCount        int // chapter nodes in this subtree (including this node when it is a chapter)
+	MasteredCount       int // mastered learning units (sections / leaf chapters) in this subtree
+	TotalLeafCount      int // learning units (sections / leaf chapters) in this subtree
 	OnActivePath        bool
 	IsActive            bool
 }
@@ -70,7 +77,7 @@ func (b NodeBox) Center() (float32, float32) {
 // ToggleRect returns the hit-test rectangle for the expand/collapse badge when HasChildren is true.
 func (b NodeBox) ToggleRect() Rect {
 	return Rect{
-		X: b.X + b.W - ToggleSize - 8,
+		X: b.X + b.W - ToggleSize - 10,
 		Y: b.Y + (b.H-ToggleSize)/2,
 		W: ToggleSize,
 		H: ToggleSize,
@@ -168,32 +175,72 @@ func ComputeLayout(nodes []model.Node, opts LayoutOptions) Layout {
 		sortNodes(childrenMap[pid])
 	}
 
-	// Precompute descendant fork counts and subtree exercise counts across the full tree
-	// (including collapsed subtrees so badges always reflect accurate totals).
+	// Precompute descendant fork counts, exercise counts, chapter counts, and learning-unit
+	// progress across the full tree (including collapsed subtrees so badges always reflect
+	// accurate totals and cards show meaningful progress while chapters are collapsed).
 	forkCounts := make(map[string]int, len(nodes))
 	exCounts := make(map[string]int, len(nodes))
+	chapterCounts := make(map[string]int, len(nodes))
+	masteredCounts := make(map[string]int, len(nodes))
+	leafCounts := make(map[string]int, len(nodes))
 	visitedStats := make(map[string]bool, len(nodes))
-	var computeStats func(id string) (forks int, ex int)
-	computeStats = func(id string) (int, int) {
+	type subtreeStats struct {
+		forks, ex, chapters, mastered, leaves int
+	}
+	var computeStats func(id string) subtreeStats
+	computeStats = func(id string) subtreeStats {
 		if visitedStats[id] {
-			return forkCounts[id], exCounts[id]
+			return subtreeStats{
+				forks:    forkCounts[id],
+				ex:       exCounts[id],
+				chapters: chapterCounts[id],
+				mastered: masteredCounts[id],
+				leaves:   leafCounts[id],
+			}
 		}
 		visitedStats[id] = true
-		directEx := opts.ExerciseCounts[id]
-		totalForks := 0
-		totalEx := directEx
-		for _, ch := range childrenMap[id] {
-			cf, ce := computeStats(ch.ID)
-			if ch.Kind == model.NodeKindFork {
-				totalForks += 1 + cf
-			} else {
-				totalForks += cf
-			}
-			totalEx += ce
+		n, ok := byID[id]
+		if !ok {
+			return subtreeStats{}
 		}
-		forkCounts[id] = totalForks
-		exCounts[id] = totalEx
-		return totalForks, totalEx
+		directEx := opts.ExerciseCounts[id]
+		st := subtreeStats{ex: directEx}
+		hasSectionChild := false
+		for _, ch := range childrenMap[id] {
+			if ch.Kind == model.NodeKindSection {
+				hasSectionChild = true
+			}
+			cs := computeStats(ch.ID)
+			if ch.Kind == model.NodeKindFork {
+				st.forks += 1 + cs.forks
+			} else {
+				st.forks += cs.forks
+			}
+			st.ex += cs.ex
+			st.chapters += cs.chapters
+			st.mastered += cs.mastered
+			st.leaves += cs.leaves
+		}
+		if n.Kind == model.NodeKindChapter {
+			st.chapters++
+		}
+		// Learning units are sections and leaf chapters (chapters without child sections).
+		isLeafChapter := n.Kind == model.NodeKindChapter && !hasSectionChild
+		if n.Kind == model.NodeKindSection || isLeafChapter {
+			st.leaves++
+			if n.LearnStatus == model.LearnStatusMastered {
+				st.mastered++
+			}
+		}
+		if st.forks < 0 {
+			st.forks = 0
+		}
+		forkCounts[id] = st.forks
+		exCounts[id] = st.ex
+		chapterCounts[id] = st.chapters
+		masteredCounts[id] = st.mastered
+		leafCounts[id] = st.leaves
+		return st
 	}
 	computeStats(root.ID)
 
@@ -242,6 +289,9 @@ func ComputeLayout(nodes []model.Node, opts LayoutOptions) Layout {
 		ForkCount:           forkCounts[root.ID],
 		DirectExerciseCount: opts.ExerciseCounts[root.ID],
 		ExerciseCount:       exCounts[root.ID],
+		ChapterCount:        chapterCounts[root.ID],
+		MasteredCount:       masteredCounts[root.ID],
+		TotalLeafCount:      leafCounts[root.ID],
 		OnActivePath:        res.ActivePath[root.ID],
 		IsActive:            opts.ActiveNodeID == root.ID,
 	}
@@ -306,6 +356,9 @@ func ComputeLayout(nodes []model.Node, opts LayoutOptions) Layout {
 				ForkCount:           forkCounts[n.ID],
 				DirectExerciseCount: opts.ExerciseCounts[n.ID],
 				ExerciseCount:       exCounts[n.ID],
+				ChapterCount:        chapterCounts[n.ID],
+				MasteredCount:       masteredCounts[n.ID],
+				TotalLeafCount:      leafCounts[n.ID],
 				OnActivePath:        res.ActivePath[n.ID],
 				IsActive:            opts.ActiveNodeID == n.ID,
 			}
@@ -412,7 +465,8 @@ func buildEdge(parent, child NodeBox) Edge {
 		} else {
 			ty = child.Y
 		}
-		midX := fx + (tx-fx)*0.55
+		dx := tx - fx
+		dy := ty - fy
 		return Edge{
 			FromID:       parent.Node.ID,
 			ToID:         child.Node.ID,
@@ -420,10 +474,10 @@ func buildEdge(parent, child NodeBox) Edge {
 			FromY:        fy,
 			ToX:          tx,
 			ToY:          ty,
-			Ctrl1X:       midX,
+			Ctrl1X:       fx + dx*0.5,
 			Ctrl1Y:       fy,
 			Ctrl2X:       tx,
-			Ctrl2Y:       fy,
+			Ctrl2Y:       fy + dy*0.5,
 			OnActivePath: onPath,
 			IsFork:       isFork,
 		}
@@ -463,14 +517,16 @@ func cardSize(n model.Node) (float32, float32) {
 	var base, maxW, h float32
 	switch n.Kind {
 	case model.NodeKindRoot:
-		base, maxW, h = RootWidth, 520, RootHeight
+		base, maxW, h = RootWidth, 540, RootHeight
+	case model.NodeKindChapter:
+		base, maxW, h = ChapterWidth, 480, ChapterHeight
 	case model.NodeKindFork:
 		base, maxW, h = ForkWidth, 460, ForkHeight
 	default:
-		base, maxW, h = NodeWidth, 460, NodeHeight
+		base, maxW, h = SectionWidth, 460, SectionHeight
 	}
 	title := strings.ReplaceAll(n.Title, "[待整理]", "")
-	w := titleWidthFloat(title) + 56 // dot + paddings + toggle reserve
+	w := titleWidthFloat(title) + 76 // meta dot + paddings + toggle reserve
 	if w < base {
 		w = base
 	}
@@ -607,8 +663,120 @@ func HitTestToggle(box NodeBox, worldX, worldY float32) bool {
 
 // OutlineRow represents a flattened hierarchical row for the study-view outline sidebar.
 type OutlineRow struct {
-	Node  model.Node
-	Depth int
+	Node           model.Node
+	Depth          int
+	HasChildren    bool
+	DirectChildren int
+	Collapsed      bool
+}
+
+// DefaultCollapsedChapters returns the default collapse state for a course learning tree:
+// every chapter that has at least one child (section or fork) starts collapsed while the
+// root stays expanded so the course root and its chapter nodes are immediately visible.
+func DefaultCollapsedChapters(nodes []model.Node) map[string]bool {
+	out := make(map[string]bool)
+	if len(nodes) == 0 {
+		return out
+	}
+	hasChild := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		if n.ParentID != "" && n.ParentID != n.ID {
+			hasChild[n.ParentID] = true
+		}
+	}
+	for _, n := range nodes {
+		if n.Kind == model.NodeKindChapter && hasChild[n.ID] {
+			out[n.ID] = true
+		}
+	}
+	return out
+}
+
+// ExpandAncestorsOf returns a copy of collapsed with every ancestor of nodeID expanded.
+// It returns the original map and false when no ancestor was collapsed.
+func ExpandAncestorsOf(nodes []model.Node, collapsed map[string]bool, nodeID string) (map[string]bool, bool) {
+	if nodeID == "" || len(collapsed) == 0 {
+		return collapsed, false
+	}
+	byID := make(map[string]model.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	var next map[string]bool
+	seen := make(map[string]bool)
+	cur := nodeID
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		n, ok := byID[cur]
+		if !ok {
+			break
+		}
+		pid := n.ParentID
+		if pid == "" || pid == n.ID {
+			break
+		}
+		if collapsed[pid] {
+			if next == nil {
+				next = make(map[string]bool, len(collapsed))
+				for k, v := range collapsed {
+					if v {
+						next[k] = true
+					}
+				}
+			}
+			delete(next, pid)
+		}
+		cur = pid
+	}
+	if next == nil {
+		return collapsed, false
+	}
+	return next, true
+}
+
+// HasCollapsedCollapsibleNodes reports whether collapsed currently hides the children
+// of at least one node that actually has children.
+func HasCollapsedCollapsibleNodes(nodes []model.Node, collapsed map[string]bool) bool {
+	if len(collapsed) == 0 {
+		return false
+	}
+	hasChild := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		if n.ParentID != "" && n.ParentID != n.ID {
+			hasChild[n.ParentID] = true
+		}
+	}
+	for id, isCollapsed := range collapsed {
+		if isCollapsed && hasChild[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// BuildVisibleOutlineOrder returns the pre-order outline rows with descendants of
+// collapsed nodes filtered out. Collapsed flags are filled on rows with children.
+func BuildVisibleOutlineOrder(nodes []model.Node, collapsed map[string]bool) []OutlineRow {
+	rows := BuildOutlineOrder(nodes)
+	if len(rows) == 0 {
+		return rows
+	}
+	out := make([]OutlineRow, 0, len(rows))
+	hiddenBelow := -1
+	for _, row := range rows {
+		if hiddenBelow >= 0 {
+			if row.Depth > hiddenBelow {
+				continue
+			}
+			hiddenBelow = -1
+		}
+		if row.HasChildren && collapsed[row.Node.ID] {
+			row.Collapsed = true
+			hiddenBelow = row.Depth
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // BuildOutlineOrder returns nodes in pre-order DFS traversal with exact nesting depths
@@ -643,7 +811,12 @@ func BuildOutlineOrder(nodes []model.Node) []OutlineRow {
 			return
 		}
 		seen[n.ID] = true
-		out = append(out, OutlineRow{Node: n, Depth: depth})
+		out = append(out, OutlineRow{
+			Node:           n,
+			Depth:          depth,
+			HasChildren:    len(children[n.ID]) > 0,
+			DirectChildren: len(children[n.ID]),
+		})
 		for _, ch := range children[n.ID] {
 			walk(ch, depth+1)
 		}

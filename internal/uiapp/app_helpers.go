@@ -11,7 +11,45 @@ import (
 	"forklearn/internal/i18n"
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
+	"forklearn/internal/tree"
 )
+
+// applyDefaultCollapse resets both the tree canvas and the study outline sidebar to the
+// default chapter-collapsed state for nodes, while keeping activeID's ancestors expanded.
+func (a *App) applyDefaultCollapse(nodes []model.Node, activeID string) {
+	collapsed := tree.DefaultCollapsedChapters(nodes)
+	if activeID != "" {
+		collapsed, _ = tree.ExpandAncestorsOf(nodes, collapsed, activeID)
+	}
+	a.TreeCollapsed.Set(cloneBoolMap(collapsed))
+	a.OutlineCollapsed.Set(cloneBoolMap(collapsed))
+}
+
+// expandAncestorsEverywhere expands any collapsed ancestors of nodeID in both the tree
+// canvas collapse map and the study outline collapse map so a directly navigated node is visible.
+func (a *App) expandAncestorsEverywhere(nodeID string) {
+	nodes := a.Nodes.Peek()
+	if next, changed := tree.ExpandAncestorsOf(nodes, a.TreeCollapsed.Peek(), nodeID); changed {
+		a.TreeCollapsed.Set(next)
+	}
+	if next, changed := tree.ExpandAncestorsOf(nodes, a.OutlineCollapsed.Peek(), nodeID); changed {
+		a.OutlineCollapsed.Set(next)
+	}
+}
+
+// ToggleOutlineNodeCollapse toggles sidebar expand/collapse state for nodeID.
+func (a *App) ToggleOutlineNodeCollapse(nodeID string) {
+	if strings.TrimSpace(nodeID) == "" {
+		return
+	}
+	next := cloneBoolMap(a.OutlineCollapsed.Peek())
+	if next[nodeID] {
+		delete(next, nodeID)
+	} else {
+		next[nodeID] = true
+	}
+	a.OutlineCollapsed.Set(next)
+}
 
 func pickDefaultNodeID(nodes []model.Node) string {
 	for _, n := range nodes {

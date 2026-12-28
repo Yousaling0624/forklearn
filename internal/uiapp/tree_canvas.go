@@ -58,17 +58,33 @@ var (
 		s.Shadow(hoverCardShadow),
 		s.ZIndex(20),
 	)
-	treeCardBgRoot    = macCardBg
-	treeCardBgChapter = macCardBg
-	treeCardBgSection = macCardBg
-	treeCardBgFork    = macCardBg
-	treeEdgeColor     = s.LightDark(s.Hex("#D4D4D8"), s.Hex("#36363E"))
-	treeForkEdgeColor = s.LightDark(s.Hex("#C8C8D0"), s.Hex("#42424C"))
+	treeRootBg         = s.LightDark(s.Hex("#111111"), s.Hex("#1F1F27"))
+	treeRootBorder     = s.LightDark(s.Hex("#27272A"), s.Hex("#3B82F660"))
+	treeRootText       = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#F3F3F5"))
+	treeRootMeta       = s.LightDark(s.Hex("#A1A1AA"), s.Hex("#9B9BA3"))
+	treeRootShadow     = s.LightDark(s.Hex("#00000024"), s.Hex("#00000070"))
+	treeCardBgRoot     = treeRootBg
+	treeCardBgChapter  = macCardBg
+	treeCardBgSection  = macCardBg
+	treeCardBgFork     = s.LightDark(s.Hex("#F5F7FF"), s.Hex("#1A1F33"))
+	treeForkBorder     = s.LightDark(s.Hex("#C7D2FE"), s.Hex("#3730A380"))
+	treeForkMeta       = s.LightDark(s.Hex("#4F46E5"), s.Hex("#A5B4FC"))
+	treeCardBorder     = s.LightDark(s.Hex("#E4E4E7"), s.Hex("#2C2C33"))
+	treeHoverBorder    = s.LightDark(s.Hex("#C4C4CC"), s.Hex("#4A4A55"))
+	treeHoverShadow    = s.LightDark(s.Hex("#00000018"), s.Hex("#00000070"))
+	treeAccentDone     = s.LightDark(s.Hex("#10B981"), s.Hex("#34D399"))
+	treeAccentTodo     = s.LightDark(s.Hex("#D4D4D8"), s.Hex("#3E3E44"))
+	treeToggleOpenBg   = macControlBg
+	treeToggleHoverBg  = treeHoverBorder
+	treeToggleClosedBg = s.LightDark(s.Hex("#2563EB14"), s.Hex("#3B82F626"))
+	treeEdgeColor      = s.LightDark(s.Hex("#D4D4D8"), s.Hex("#36363E"))
+	treeForkEdgeColor  = s.LightDark(s.Hex("#C7D2FE"), s.Hex("#3B3563"))
 )
 
 type treeWatchKey struct {
 	nodeCount      int
 	activeID       string
+	hoverID        string
 	collapsedCount int
 	panX           float32
 	panY           float32
@@ -187,6 +203,12 @@ func computeFitTransform(layout tree.Layout, w, h float32) (panX, panY, zoom flo
 
 // FitTreeToView scales and centers the entire visible tree inside the canvas viewport.
 func (a *App) FitTreeToView() {
+	a.fitTreeCamera()
+	a.StatusMessage.Set(i18n.T("已自适应视图"))
+}
+
+// fitTreeCamera updates pan/zoom signals to fit the current visible tree without touching status copy.
+func (a *App) fitTreeCamera() {
 	layout := a.ComputeTreeLayout()
 	w, h := a.canvasSize()
 	panX, panY, zoom := computeFitTransform(layout, w, h)
@@ -194,7 +216,6 @@ func (a *App) FitTreeToView() {
 	a.TreePanX.Set(panX)
 	a.TreePanY.Set(panY)
 	a.recordTreeFit(w, h, panX, panY, zoom)
-	a.StatusMessage.Set(i18n.T("已自适应视图"))
 }
 
 // ComputeTreeLayout computes the current tree layout from Peeked signals (safe for Draw & event handlers).
@@ -223,31 +244,21 @@ func (a *App) ToggleTreeNodeCollapse(nodeID string) {
 // ExpandAllTreeNodes expands every chapter, section, and fork branch on the canvas.
 func (a *App) ExpandAllTreeNodes() {
 	a.TreeCollapsed.Set(map[string]bool{})
+	a.fitTreeCamera()
 	a.StatusMessage.Set(i18n.T("已展开全部学习树节点"))
 }
 
 // CollapseAllChapters collapses every chapter node so only the root and chapter row remain visible.
 func (a *App) CollapseAllChapters() {
-	next := make(map[string]bool)
-	hasChild := make(map[string]bool)
-	for _, n := range a.Nodes.Peek() {
-		if n.ParentID != "" {
-			hasChild[n.ParentID] = true
-		}
-	}
-	collapsed := 0
-	for _, n := range a.Nodes.Peek() {
-		if n.Kind == model.NodeKindChapter && hasChild[n.ID] {
-			next[n.ID] = true
-			collapsed++
-		}
-	}
-	if collapsed == 0 {
+	nodes := a.Nodes.Peek()
+	next := tree.DefaultCollapsedChapters(nodes)
+	if len(next) == 0 {
 		a.StatusMessage.Set(i18n.T("当前章节没有下级小节，无需收起"))
 		return
 	}
 	a.TreeCollapsed.Set(next)
-	a.StatusMessage.Set(i18n.Tf("已收起 %d 个章节（点击节点上的 + 可展开）", collapsed))
+	a.fitTreeCamera()
+	a.StatusMessage.Set(i18n.Tf("已收起 %d 个章节（点击节点上的 + 可展开）", len(next)))
 }
 
 // CenterActiveNode pans the canvas so the currently active node sits at the viewport center.
@@ -415,10 +426,10 @@ func (a *App) renderUnifiedTreeToolbar() {
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(macSeparator), s.NoShrink(true))
 
 		// View / tree layout controls.
-		ui.Button(i18n.T("全量展开")).Style(btnTextStyle).OnClick(func() {
+		ui.Button(i18n.T("一键展开")).Style(btnTextStyle).OnClick(func() {
 			a.ExpandAllTreeNodes()
 		})
-		ui.Button(i18n.T("收起章")).Style(btnTextStyle).OnClick(func() {
+		ui.Button(i18n.T("收起小节")).Style(btnTextStyle).OnClick(func() {
 			a.CollapseAllChapters()
 		})
 		ui.Button(i18n.T("居中当前")).Style(btnTextStyle).OnClick(func() {
@@ -512,103 +523,19 @@ func (a *App) mountPainterCanvas() {
 				}
 			}
 
-			// Draw restrained node cards: 8px radius, hairline border, faint dot for pending-organize.
+			// Draw refined, hierarchical node cards: distinct root anchor, chapter accent
+			// stripe + progress, tinted fork branches, and pill expand/collapse chips.
+			hoverID := a.TreeHoverNodeID.Peek()
 			for _, box := range layout.Nodes {
 				sx := toScreenX(box.X)
 				sy := toScreenY(box.Y)
 				sw := box.W * zoom
 				sh := box.H * zoom
-				cardRect := ui.Rect{X: sx, Y: sy, W: sw, H: sh}
 
 				if sx+sw < r.X-30 || sx > r.X+r.W+30 || sy+sh < r.Y-30 || sy > r.Y+r.H+30 {
 					continue
 				}
-
-				isPendingOrganize := box.Node.IsFallbackNode || box.Node.GenStatus == model.GenStatusFailed
-				radius := float32(8) * zoom
-				if radius < 4 {
-					radius = 4
-				}
-
-				// Keep resting cards flat and crisp; add subtle glow only to the active selected node.
-				if box.IsActive {
-					p.Shadow(cardRect, radius, 0, 2*zoom, 10*zoom, 0, canvasActiveGlow)
-				}
-
-				p.Fill(cardRect, treeCardBackground(box.Node.Kind), radius)
-
-				borderColor := macSeparator
-				borderW := float32(1)
-				if box.OnActivePath {
-					borderColor = macAccentBorder
-					borderW = 1
-				}
-				if box.IsActive {
-					borderColor = macAccent
-					borderW = 1.5
-				}
-				p.Border(cardRect, borderColor, borderW, radius)
-
-				// Title + small status dot.
-				if zoom >= 0.35 {
-					dotD := clampFontSize(6*zoom, 3.5, 7)
-					dotColor := learnStatusDotColor(box.Node.LearnStatus)
-					if isPendingOrganize {
-						dotColor = macFallbackDot
-					}
-					dotRect := ui.Rect{
-						X: sx + 12*zoom,
-						Y: sy + sh/2 - dotD/2,
-						W: dotD,
-						H: dotD,
-					}
-					p.Fill(dotRect, dotColor, dotD/2)
-
-					padL := 12*zoom + dotD + 8*zoom
-					padR := float32(12) * zoom
-					if box.HasChildren {
-						padR = (tree.ToggleSize + 12) * zoom
-					}
-					textW := sw - padL - padR
-					if textW > 18 {
-						titleFS := clampFontSize(13.5*zoom, 8, 17)
-						weight := s.Medium
-						if box.Node.Kind == model.NodeKindRoot || box.IsActive {
-							weight = s.Semibold
-						}
-						if box.Node.Kind == model.NodeKindRoot {
-							titleFS = clampFontSize(14.5*zoom, 8.5, 18)
-						}
-						titleText := cleanDisplayTitle(box.Node.Title)
-						titleLayout := p.ShapeText(titleText, s.Of(s.Font(uiFontFamily), s.FontSize(titleFS), s.FontWeight(weight), s.SingleLine(true)), textW)
-						titleY := sy + (sh-titleLayout.Height)/2
-						textCol := macTextPrimary
-						if box.IsActive {
-							textCol = macAccent
-						}
-						p.Text(titleLayout, sx+padL, titleY, textCol)
-					}
-				}
-
-				// Expand / Collapse toggle badge on nodes with children.
-				if box.HasChildren {
-					tr := box.ToggleRect()
-					tRect := ui.Rect{
-						X: toScreenX(tr.X),
-						Y: toScreenY(tr.Y),
-						W: tr.W * zoom,
-						H: tr.H * zoom,
-					}
-					tRad := tRect.W / 2
-					p.Fill(tRect, macControlBg, tRad)
-					glyph := "−"
-					if box.Collapsed {
-						glyph = "+"
-					}
-					gFS := clampFontSize(11*zoom, 7.5, 13)
-					gl := p.ShapeText(glyph, s.Of(s.Font(uiFontFamily), s.FontSize(gFS), s.FontWeight(s.Medium), s.SingleLine(true)), tRect.W)
-					p.Text(gl, tRect.X+(tRect.W-gl.Width)/2, tRect.Y+(tRect.H-gl.Height)/2, macTextSecondary)
-				}
+				drawTreeNodeCard(p, box, sx, sy, sw, sh, zoom, box.Node.ID == hoverID)
 			}
 		})
 	})
@@ -745,6 +672,7 @@ func (a *App) mountPainterCanvas() {
 		return treeWatchKey{
 			nodeCount:      len(nodes),
 			activeID:       a.ActiveNodeID.Get(),
+			hoverID:        a.TreeHoverNodeID.Get(),
 			collapsedCount: len(collapsed),
 			panX:           a.TreePanX.Get(),
 			panY:           a.TreePanY.Get(),
@@ -757,8 +685,8 @@ func (a *App) mountPainterCanvas() {
 	})
 }
 
-// strokeTreeBranchEdge draws a thin, faint orthogonal tree branch with rounded elbows
-// stemming cleanly from the parent node and forking to its children.
+// strokeTreeBranchEdge draws a smooth, organic cubic Bezier branch with round caps
+// and subtle connection anchor dots where the curve meets each card.
 func strokeTreeBranchEdge(
 	p *ui.Painter,
 	e tree.Edge,
@@ -770,85 +698,379 @@ func strokeTreeBranchEdge(
 	fy := toScreenY(e.FromY)
 	tx := toScreenX(e.ToX)
 	ty := toScreenY(e.ToY)
+	c1x := toScreenX(e.Ctrl1X)
+	c1y := toScreenY(e.Ctrl1Y)
+	c2x := toScreenX(e.Ctrl2X)
+	c2y := toScreenY(e.Ctrl2Y)
 
 	var path ui.Path
 	path.MoveTo(fx, fy)
-
-	if parentBox.Wing == 0 {
-		// Root -> direct chapter: horizontal trunk stem right from root, then rounded 90-degree branch up/down.
-		dx := tx - fx
-		dy := ty - fy
-		r := float32(10) * zoom
-		if absDX := float32(math.Abs(float64(dx))); absDX < r*2 {
-			r = absDX / 2
-		}
-		if absDY := float32(math.Abs(float64(dy))); absDY < r*2 {
-			r = absDY / 2
-		}
-		if r < 1 || math.Abs(float64(dx)) < 2 || math.Abs(float64(dy)) < 2 {
-			path.LineTo(tx, fy)
-			path.LineTo(tx, ty)
-		} else {
-			signX := float32(1)
-			if dx < 0 {
-				signX = -1
-			}
-			signY := float32(1)
-			if dy < 0 {
-				signY = -1
-			}
-			path.LineTo(tx-signX*r, fy)
-			path.QuadTo(tx, fy, tx, fy+signY*r)
-			path.LineTo(tx, ty)
-		}
-	} else {
-		// Parent -> child in upper or lower wing: vertical stem out of parent, shared horizontal rail, vertical drop into child.
-		midY := (fy + ty) / 2
-		dx := tx - fx
-		halfDY := midY - fy
-		if math.Abs(float64(dx)) < 2 {
-			path.LineTo(tx, ty)
-		} else {
-			r := float32(8) * zoom
-			if absDX := float32(math.Abs(float64(dx))); absDX/2 < r {
-				r = absDX / 2
-			}
-			if absHalf := float32(math.Abs(float64(halfDY))); absHalf < r {
-				r = absHalf
-			}
-			signX := float32(1)
-			if dx < 0 {
-				signX = -1
-			}
-			signY := float32(1)
-			if halfDY < 0 {
-				signY = -1
-			}
-			if r < 1 {
-				path.LineTo(fx, midY)
-				path.LineTo(tx, midY)
-				path.LineTo(tx, ty)
-			} else {
-				path.LineTo(fx, midY-signY*r)
-				path.QuadTo(fx, midY, fx+signX*r, midY)
-				path.LineTo(tx-signX*r, midY)
-				path.QuadTo(tx, midY, tx, midY+signY*r)
-				path.LineTo(tx, ty)
-			}
-		}
-	}
+	path.CubeTo(c1x, c1y, c2x, c2y, tx, ty)
+	path.Cap(ui.RoundCap).Join(ui.RoundJoin)
 
 	col := treeEdgeColor
-	strokeW := float32(1.0)
+	strokeW := float32(1.5)
 	if e.IsFork {
 		col = treeForkEdgeColor
-		path.Dash(0, 4, 3)
+		dash := 5 * zoom
+		if dash < 3 {
+			dash = 3
+		}
+		gap := 4 * zoom
+		if gap < 2.5 {
+			gap = 2.5
+		}
+		path.Dash(0, dash, gap)
 	}
 	if e.OnActivePath {
 		col = macAccent
-		strokeW = 1.5
+		strokeW = 2.2
 	}
 	p.StrokePath(&path, strokeW, col)
+
+	// Subtle anchor dots at edge endpoints so Bezier curves attach cleanly to cards.
+	dotD := clampFontSize(6*zoom, 3.5, 7)
+	p.Fill(ui.Rect{X: fx - dotD/2, Y: fy - dotD/2, W: dotD, H: dotD}, col, dotD/2)
+	p.Fill(ui.Rect{X: tx - dotD/2, Y: ty - dotD/2, W: dotD, H: dotD}, col, dotD/2)
+}
+
+func drawTreeNodeCard(p *ui.Painter, box tree.NodeBox, sx, sy, sw, sh, zoom float32, hovered bool) {
+	kind := box.Node.Kind
+	isPending := box.Node.IsFallbackNode || box.Node.GenStatus == model.GenStatusFailed
+	cardRect := ui.Rect{X: sx, Y: sy, W: sw, H: sh}
+	radius := float32(10) * zoom
+	if kind == model.NodeKindRoot {
+		radius = 12 * zoom
+	}
+	if radius < 4 {
+		radius = 4
+	}
+
+	// Elevation: active/hover/root cards float above the dot grid.
+	switch {
+	case box.IsActive:
+		p.Shadow(cardRect, radius, 0, 2*zoom, 12*zoom, 0, canvasActiveGlow)
+	case hovered:
+		p.Shadow(cardRect, radius, 0, 3*zoom, 12*zoom, 0, treeHoverShadow)
+	case kind == model.NodeKindRoot:
+		p.Shadow(cardRect, radius, 0, 3*zoom, 12*zoom, 0, treeRootShadow)
+	default:
+		p.Shadow(cardRect, radius, 0, 1.5*zoom, 6*zoom, 0, canvasCardShadow)
+	}
+
+	fill := treeCardBgSection
+	switch kind {
+	case model.NodeKindRoot:
+		fill = treeCardBgRoot
+	case model.NodeKindFork:
+		fill = treeCardBgFork
+	case model.NodeKindChapter, model.NodeKindSection:
+		fill = macCardBg
+	}
+	p.Fill(cardRect, fill, radius)
+
+	borderColor := treeCardBorder
+	borderW := float32(1)
+	switch kind {
+	case model.NodeKindRoot:
+		borderColor = treeRootBorder
+	case model.NodeKindFork:
+		borderColor = treeForkBorder
+	}
+	if box.OnActivePath {
+		borderColor = macAccentBorder
+		borderW = 1.4
+	}
+	if hovered && !box.IsActive {
+		borderColor = treeHoverBorder
+		borderW = 1.2
+	}
+	if box.IsActive {
+		borderColor = macAccent
+		borderW = 1.8
+	}
+	p.Border(cardRect, borderColor, borderW, radius)
+
+	if zoom < 0.3 {
+		return
+	}
+
+	padL := 16 * zoom
+	padR := 14 * zoom
+	if box.HasChildren {
+		padR = (tree.ToggleSize + 14) * zoom
+	}
+	contentW := sw - padL - padR
+	if contentW < 12*zoom {
+		drawTreeToggle(p, box, sx, sy, zoom)
+		return
+	}
+	dotD := clampFontSize(6*zoom, 3, 6.5)
+	dotColor := learnStatusDotColor(box.Node.LearnStatus)
+	if isPending {
+		dotColor = macFallbackDot
+	}
+	metaAttr := s.Of(
+		s.Font(uiFontFamily),
+		s.FontSize(clampFontSize(10*zoom, 7, 11.5)),
+		s.FontWeight(s.Medium),
+		s.SingleLine(true),
+	)
+	titleText := cleanDisplayTitle(box.Node.Title)
+
+	switch kind {
+	case model.NodeKindRoot:
+		metaText := i18n.T("课程总纲")
+		statsText := ""
+		if box.ChapterCount > 0 || box.TotalLeafCount > 0 {
+			statsText = i18n.Tf("%d 章 · %d/%d 已掌握", box.ChapterCount, box.MasteredCount, box.TotalLeafCount)
+		}
+		var statsL *ui.TextLayout
+		metaWidth := contentW
+		if statsText != "" && contentW > 118*zoom {
+			statsL = p.ShapeText(statsText, metaAttr, contentW*0.64)
+			metaWidth = contentW - statsL.Width - 8*zoom
+			if metaWidth < 28*zoom {
+				statsL = nil
+				metaWidth = contentW
+			}
+		}
+		metaL := p.ShapeText(metaText, metaAttr, metaWidth)
+		titleAttr := s.Of(
+			s.Font(uiFontFamily),
+			s.FontSize(clampFontSize(15*zoom, 8.5, 18)),
+			s.FontWeight(s.Semibold),
+			s.SingleLine(true),
+		)
+		titleL := p.ShapeText(titleText, titleAttr, contentW)
+		gap := 6 * zoom
+		totalH := metaL.Height + gap + titleL.Height
+		top := sy + (sh-totalH)/2
+		p.Text(metaL, sx+padL, top, treeRootMeta)
+		if statsL != nil {
+			p.Text(statsL, sx+sw-padR-statsL.Width, top+(metaL.Height-statsL.Height)/2, treeRootMeta)
+		}
+		p.Text(titleL, sx+padL, top+metaL.Height+gap, treeRootText)
+
+	case model.NodeKindChapter:
+		// 3px left accent stripe reflecting chapter progress status.
+		accCol := chapterAccentColor(box, isPending)
+		barW := 3 * zoom
+		if barW < 1.6 {
+			barW = 1.6
+		}
+		p.Fill(
+			ui.Rect{X: sx + 0.8*zoom, Y: sy + 10*zoom, W: barW, H: sh - 20*zoom},
+			accCol,
+			barW/2,
+		)
+
+		overline := treeCardMetaLabel(box)
+		pillText := ""
+		if box.DirectChildren > 0 {
+			pillText = i18n.Tf("%d 节", box.DirectChildren)
+		}
+		var pillL *ui.TextLayout
+		pillW := float32(0)
+		pillAttr := s.Of(
+			s.Font(uiFontFamily),
+			s.FontSize(clampFontSize(9.5*zoom, 6.5, 11)),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+		)
+		if pillText != "" {
+			pillL = p.ShapeText(pillText, pillAttr, 64*zoom)
+			pillW = pillL.Width + 12*zoom
+		}
+		hasProgress := box.DirectChildren > 0 && box.TotalLeafCount > 0
+		topPad := 12 * zoom
+		bottomReserve := 12 * zoom
+		if hasProgress {
+			bottomReserve = 19 * zoom
+		}
+		availH := sh - topPad - bottomReserve
+		titleAttr := s.Of(
+			s.Font(uiFontFamily),
+			s.FontSize(clampFontSize(13.5*zoom, 8, 16)),
+			s.FontWeight(s.Semibold),
+			s.SingleLine(true),
+		)
+		titleL := p.ShapeText(titleText, titleAttr, contentW)
+		metaMaxW := contentW - dotD - 6*zoom
+		if pillL != nil {
+			metaMaxW -= pillW + 6*zoom
+		}
+		if metaMaxW < 16*zoom {
+			metaMaxW = 16 * zoom
+		}
+		metaL := p.ShapeText(overline, metaAttr, metaMaxW)
+		gap := 5 * zoom
+		blockH := metaL.Height + gap + titleL.Height
+		top := sy + topPad + (availH-blockH)/2
+		if top < sy+6*zoom {
+			top = sy + 6*zoom
+		}
+		p.Fill(
+			ui.Rect{X: sx + padL, Y: top + metaL.Height/2 - dotD/2, W: dotD, H: dotD},
+			dotColor,
+			dotD/2,
+		)
+		p.Text(metaL, sx+padL+dotD+5*zoom, top, macTextSecondary)
+		if pillL != nil {
+			pillH := 16 * zoom
+			pillRect := ui.Rect{
+				X: sx + sw - padR - pillW,
+				Y: top + (metaL.Height-pillH)/2,
+				W: pillW,
+				H: pillH,
+			}
+			p.Fill(pillRect, macControlBg, 5*zoom)
+			p.Text(pillL, pillRect.X+6*zoom, pillRect.Y+(pillH-pillL.Height)/2, macTextSecondary)
+		}
+		titleColor := macTextPrimary
+		if box.IsActive {
+			titleColor = macAccent
+		}
+		p.Text(titleL, sx+padL, top+metaL.Height+gap, titleColor)
+		if hasProgress {
+			ratio := float32(box.MasteredCount) / float32(box.TotalLeafCount)
+			if ratio < 0 {
+				ratio = 0
+			}
+			if ratio > 1 {
+				ratio = 1
+			}
+			trackW := contentW
+			trackH := 2.5 * zoom
+			if trackH < 1.5 {
+				trackH = 1.5
+			}
+			trackY := sy + sh - 11*zoom
+			p.Fill(ui.Rect{X: sx + padL, Y: trackY, W: trackW, H: trackH}, macControlBg, trackH/2)
+			if ratio > 0 {
+				p.Fill(ui.Rect{X: sx + padL, Y: trackY, W: trackW * ratio, H: trackH}, accCol, trackH/2)
+			}
+		}
+
+	case model.NodeKindSection:
+		parts := []string{i18n.T("小节")}
+		if !isPending && box.Node.GenStatus == model.GenStatusDone {
+			parts = append(parts, i18n.T("已精编"))
+		}
+		if box.ForkCount > 0 {
+			parts = append(parts, fmt.Sprintf("⎇%d", box.ForkCount))
+		}
+		if box.ExerciseCount > 0 {
+			parts = append(parts, fmt.Sprintf("✎%d", box.ExerciseCount))
+		}
+		metaL := p.ShapeText(strings.Join(parts, " · "), metaAttr, contentW-dotD-6*zoom)
+		titleAttr := s.Of(
+			s.Font(uiFontFamily),
+			s.FontSize(clampFontSize(13*zoom, 8, 15.5)),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+		)
+		titleL := p.ShapeText(titleText, titleAttr, contentW)
+		gap := 5 * zoom
+		blockH := metaL.Height + gap + titleL.Height
+		top := sy + (sh-blockH)/2
+		p.Fill(
+			ui.Rect{X: sx + padL, Y: top + metaL.Height/2 - dotD/2, W: dotD, H: dotD},
+			dotColor,
+			dotD/2,
+		)
+		p.Text(metaL, sx+padL+dotD+5*zoom, top, macTextTertiary)
+		titleColor := macTextPrimary
+		if box.IsActive {
+			titleColor = macAccent
+		}
+		p.Text(titleL, sx+padL, top+metaL.Height+gap, titleColor)
+
+	default: // Fork branch
+		metaL := p.ShapeText(i18n.T("⎇ 追问分支"), metaAttr, contentW-dotD-6*zoom)
+		titleAttr := s.Of(
+			s.Font(uiFontFamily),
+			s.FontSize(clampFontSize(12.5*zoom, 8, 15)),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+		)
+		titleL := p.ShapeText(titleText, titleAttr, contentW)
+		gap := 4 * zoom
+		blockH := metaL.Height + gap + titleL.Height
+		top := sy + (sh-blockH)/2
+		p.Fill(
+			ui.Rect{X: sx + padL, Y: top + metaL.Height/2 - dotD/2, W: dotD, H: dotD},
+			dotColor,
+			dotD/2,
+		)
+		p.Text(metaL, sx+padL+dotD+5*zoom, top, treeForkMeta)
+		titleColor := macTextPrimary
+		if box.IsActive {
+			titleColor = macAccent
+		}
+		p.Text(titleL, sx+padL, top+metaL.Height+gap, titleColor)
+	}
+
+	drawTreeToggle(p, box, sx, sy, zoom)
+}
+
+func chapterAccentColor(box tree.NodeBox, isPending bool) s.Color {
+	if isPending {
+		return macFallbackDot
+	}
+	if box.IsActive {
+		return macAccent
+	}
+	switch box.Node.LearnStatus {
+	case model.LearnStatusMastered:
+		return treeAccentDone
+	case model.LearnStatusLearning:
+		return macAccent
+	default:
+		return treeAccentTodo
+	}
+}
+
+func drawTreeToggle(p *ui.Painter, box tree.NodeBox, sx, sy, zoom float32) {
+	if !box.HasChildren {
+		return
+	}
+	tr := box.ToggleRect()
+	tRect := ui.Rect{
+		X: sx + (tr.X-box.X)*zoom,
+		Y: sy + (tr.Y-box.Y)*zoom,
+		W: tr.W * zoom,
+		H: tr.H * zoom,
+	}
+	rad := 6 * zoom
+	if rad < 3 {
+		rad = 3
+	}
+	bg := treeToggleOpenBg
+	fg := macTextSecondary
+	border := treeCardBorder
+	glyph := "−"
+	fontSize := 11.5 * zoom
+	if box.Collapsed {
+		bg = treeToggleClosedBg
+		fg = macAccent
+		border = macAccentBorder
+		glyph = fmt.Sprintf("+%d", box.DirectChildren)
+		if box.DirectChildren > 99 {
+			glyph = "+99"
+		}
+		fontSize = 9.5 * zoom
+	}
+	p.Fill(tRect, bg, rad)
+	p.Border(tRect, border, 1, rad)
+	attr := s.Of(
+		s.Font(uiFontFamily),
+		s.FontSize(clampFontSize(fontSize, 6.5, 12.5)),
+		s.FontWeight(s.Medium),
+		s.SingleLine(true),
+	)
+	gl := p.ShapeText(glyph, attr, tRect.W)
+	p.Text(gl, tRect.X+(tRect.W-gl.Width)/2, tRect.Y+(tRect.H-gl.Height)/2, fg)
 }
 
 func (a *App) renderTreeHoverCard() {
@@ -1002,7 +1224,7 @@ func treeCardMetaLabel(box tree.NodeBox) string {
 	case model.NodeKindFork:
 		return i18n.T("⎇ 追问分支")
 	default:
-		return i18n.T("小节精讲")
+		return i18n.T("小节")
 	}
 }
 

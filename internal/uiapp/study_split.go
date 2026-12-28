@@ -41,6 +41,40 @@ var (
 		s.Radius(8),
 		s.Hover(s.Background(macHoverBg)),
 	)
+	outlineChevronStyle = s.Of(
+		s.Width(18),
+		s.Height(22),
+		s.Padding(0),
+		s.Radius(4),
+		s.Background(s.Transparent),
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.TextColor(macTextTertiary),
+		s.NoShrink(true),
+		s.Hover(s.Background(macHoverBg), s.TextColor(macTextPrimary)),
+	)
+	outlineToggleAllStyle = s.Of(
+		s.Height(24),
+		s.PaddingX(7),
+		s.PaddingY(0),
+		s.Radius(6),
+		s.Background(s.Transparent),
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.TextColor(macTextSecondary),
+		s.NoShrink(true),
+		s.Hover(s.Background(macHoverBg), s.TextColor(macTextPrimary)),
+	)
+	outlineChildPillStyle = s.Of(
+		s.PaddingX(5),
+		s.PaddingY(1),
+		s.Radius(4),
+		s.Background(macControlBg),
+		s.FontSize(10),
+		s.FontWeight(s.Medium),
+		s.TextColor(macTextSecondary),
+		s.NoShrink(true),
+	)
 	readerPaneStyle = s.Of(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -98,6 +132,19 @@ func (a *App) renderOutlinePane() {
 				s.TextColor(macTextSecondary),
 				s.Grow(1),
 			)
+			ui.Button(func() string {
+				if tree.HasCollapsedCollapsibleNodes(a.Nodes.Get(), a.OutlineCollapsed.Get()) {
+					return i18n.T("一键展开")
+				}
+				return i18n.T("收起小节")
+			}).Style(outlineToggleAllStyle).OnClick(func() {
+				nodes := a.Nodes.Peek()
+				if tree.HasCollapsedCollapsibleNodes(nodes, a.OutlineCollapsed.Peek()) {
+					a.OutlineCollapsed.Set(map[string]bool{})
+				} else {
+					a.OutlineCollapsed.Set(tree.DefaultCollapsedChapters(nodes))
+				}
+			})
 			ui.Text(func() string {
 				return fmt.Sprintf("%d", countOutlineNodes(a.Nodes.Get()))
 			}).Style(s.FontSize(12), s.TextColor(macTextTertiary))
@@ -128,6 +175,7 @@ func (a *App) renderOutlinePane() {
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.DynamicOn(func() string {
 				nodes := a.Nodes.Get()
+				collapsed := a.OutlineCollapsed.Get()
 				var b strings.Builder
 				for _, n := range nodes {
 					b.WriteString(n.ID)
@@ -137,11 +185,14 @@ func (a *App) renderOutlinePane() {
 					b.WriteString(string(n.LearnStatus))
 					b.WriteByte(':')
 					b.WriteString(string(n.GenStatus))
+					if collapsed[n.ID] {
+						b.WriteString(":c")
+					}
 					b.WriteByte('|')
 				}
 				return b.String()
 			}, func(_ string) {
-				entries := tree.BuildOutlineOrder(a.Nodes.Peek())
+				entries := tree.BuildVisibleOutlineOrder(a.Nodes.Peek(), a.OutlineCollapsed.Peek())
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					for _, entry := range entries {
 						node := entry.Node
@@ -149,7 +200,7 @@ func (a *App) renderOutlinePane() {
 						if depth > 6 {
 							depth = 6
 						}
-						padLeft := float32(8) + float32(depth)*16
+						padLeft := float32(6) + float32(depth)*14
 						isSelected := func() bool { return a.ActiveNodeID.Get() == node.ID }
 						displayTitle := cleanDisplayTitle(node.Title)
 						if node.Kind == model.NodeKindFork {
@@ -167,6 +218,17 @@ func (a *App) renderOutlinePane() {
 						).OnClick(func() {
 							a.SelectNode(node.ID)
 						}).Children(func() {
+							if entry.HasChildren {
+								glyph := "▾"
+								if entry.Collapsed {
+									glyph = "▸"
+								}
+								ui.Button(glyph).Style(outlineChevronStyle).OnClick(func() {
+									a.ToggleOutlineNodeCollapse(node.ID)
+								})
+							} else {
+								ui.Box().Style(s.Width(18), s.NoShrink(true))
+							}
 							ui.Box().Style(statusDotBaseStyle, s.Background(dotColor))
 							ui.Text(displayTitle).Style(
 								s.FontSize(13),
@@ -177,6 +239,9 @@ func (a *App) renderOutlinePane() {
 								s.Grow(1),
 								s.MinWidth(0),
 							).Tooltip(displayTitle)
+							if entry.HasChildren && entry.Collapsed {
+								ui.Text(fmt.Sprintf("%d", entry.DirectChildren)).Style(outlineChildPillStyle)
+							}
 							if isPendingOrganize {
 								// Single faint gray dot on the left only; no orange and no text badge.
 							} else if gl := genStatusLabel(node.GenStatus); gl != "" && node.Kind != model.NodeKindFork {

@@ -22,8 +22,10 @@ const I18N = {
     kindRoot: '总纲', kindChapter: '章', kindSection: '节', kindFork: '分支',
     statusTodo: '待学习', statusLearning: '学习中', statusMastered: '已掌握',
     outline: '课程大纲', courseOutline: '课程大纲', collapse: '收起', expand: '展开',
-    treeFit: '适应窗口', treeCenter: '定位当前', treeExpand: '展开全部', treeCollapse: '收起章',
+    treeFit: '适应窗口', treeCenter: '定位当前', treeExpand: '一键展开', treeCollapse: '收起小节',
     treeHint: '拖拽平移 · 滚轮缩放',
+    rootOverline: '课程总纲', sectionOverline: '小节', sectionsCount: '{0} 节',
+    rootStats: '{0} 章 · {1}/{2} 已掌握', chapterN: '第 {0} 章', alreadyCompiled: '已精编',
     generateLecture: '生成精讲', regenerateLecture: '重新生成精讲', generating: '正在生成…',
     generatingWithEngine: '正在生成精讲 ·', emptyLecture: '该节点暂无精讲内容，点击下方按钮生成。',
     newBranch: '新建分支', newSubFork: '新建子分支', deleteBranch: '删除分支',
@@ -84,8 +86,10 @@ const I18N = {
     kindRoot: 'Root', kindChapter: 'Chapter', kindSection: 'Section', kindFork: 'Branch',
     statusTodo: 'To learn', statusLearning: 'Learning', statusMastered: 'Mastered',
     outline: 'Outline', courseOutline: 'Course outline', collapse: 'Collapse', expand: 'Expand',
-    treeFit: 'Fit view', treeCenter: 'Center active', treeExpand: 'Expand all', treeCollapse: 'Collapse chapters',
+    treeFit: 'Fit view', treeCenter: 'Center active', treeExpand: 'Expand all', treeCollapse: 'Collapse sections',
     treeHint: 'Drag to pan · Scroll to zoom',
+    rootOverline: 'Course outline', sectionOverline: 'Section', sectionsCount: '{0} sections',
+    rootStats: '{0} chapters · {1}/{2} mastered', chapterN: 'Chapter {0}', alreadyCompiled: 'Compiled',
     generateLecture: 'Generate lecture', regenerateLecture: 'Regenerate lecture', generating: 'Generating…',
     generatingWithEngine: 'Generating lecture ·', emptyLecture: 'No lecture content yet. Click below to generate.',
     newBranch: 'New branch', newSubFork: 'New sub-branch', deleteBranch: 'Delete branch',
@@ -280,6 +284,7 @@ const state = {
   rightOpen: true,
   outlineOpen: true,
   treeCollapsed: new Set(),
+  outlineCollapsed: new Set(),
   treePan: { x: 40, y: 40 },
   treeZoom: 1,
   treeNeedsFit: true,
@@ -309,10 +314,107 @@ const state = {
   searchTimer: null,
 };
 
-const NODE_W = 212;
-const NODE_H = 62;
-const NODE_GAP_X = 66;
-const NODE_GAP_Y = 18;
+const TREE_CARD_SIZES = {
+  root: { w: 268, h: 78 },
+  chapter: { w: 248, h: 76 },
+  section: { w: 232, h: 66 },
+  fork: { w: 220, h: 62 },
+};
+const NODE_GAP_X = 76;
+const NODE_GAP_Y = 24;
+
+function treeCardSize(n) {
+  return TREE_CARD_SIZES[n && n.kind] || TREE_CARD_SIZES.section;
+}
+
+function hasChildSet(nodes) {
+  const ids = new Set((nodes || []).map(n => n.id));
+  const out = new Set();
+  for (const n of nodes || []) {
+    if (n.parent_id && ids.has(n.parent_id) && n.parent_id !== n.id) out.add(n.parent_id);
+  }
+  return out;
+}
+
+function defaultCollapsedChapters(nodes) {
+  const hasChild = hasChildSet(nodes);
+  const out = new Set();
+  for (const n of nodes || []) {
+    if (n.kind === 'chapter' && hasChild.has(n.id)) out.add(n.id);
+  }
+  return out;
+}
+
+function hasAnyCollapsedOutline() {
+  const hasChild = hasChildSet(state.nodes);
+  for (const id of state.outlineCollapsed) {
+    if (hasChild.has(id)) return true;
+  }
+  return false;
+}
+
+function expandAncestors(nodeId) {
+  const byId = new Map((state.nodes || []).map(n => [n.id, n]));
+  const seen = new Set();
+  let cur = byId.get(nodeId);
+  while (cur && cur.parent_id && !seen.has(cur.parent_id)) {
+    seen.add(cur.parent_id);
+    state.treeCollapsed.delete(cur.parent_id);
+    state.outlineCollapsed.delete(cur.parent_id);
+    cur = byId.get(cur.parent_id);
+  }
+}
+
+function titleHasChapterNumber(title) {
+  const raw = cleanTitle(title);
+  if (/^第\s*.{1,8}?章/.test(raw)) return true;
+  return /^chapter\s*\d+/i.test(raw);
+}
+
+function computeNodeStats(nodes) {
+  const byId = new Map((nodes || []).map(n => [n.id, n]));
+  const children = new Map();
+  for (const n of nodes || []) {
+    if (!n.parent_id || n.parent_id === n.id || !byId.has(n.parent_id)) continue;
+    if (!children.has(n.parent_id)) children.set(n.parent_id, []);
+    children.get(n.parent_id).push(n);
+  }
+  const memo = new Map();
+  const visit = (id) => {
+    if (memo.has(id)) return memo.get(id);
+    const n = byId.get(id);
+    const kids = children.get(id) || [];
+    const st = {
+      directChildren: kids.length,
+      forks: 0,
+      exercises: state.exerciseCounts[id] || 0,
+      chapters: 0,
+      mastered: 0,
+      leaves: 0,
+    };
+    if (n) {
+      let hasSectionChild = false;
+      for (const ch of kids) {
+        if (ch.kind === 'section') hasSectionChild = true;
+        const cs = visit(ch.id);
+        st.forks += (ch.kind === 'fork' ? 1 : 0) + cs.forks;
+        st.exercises += cs.exercises;
+        st.chapters += cs.chapters;
+        st.mastered += cs.mastered;
+        st.leaves += cs.leaves;
+      }
+      if (n.kind === 'chapter') st.chapters++;
+      if (n.kind === 'section' || (n.kind === 'chapter' && !hasSectionChild)) {
+        st.leaves++;
+        if (n.learn_status === 'mastered') st.mastered++;
+      }
+    }
+    memo.set(id, st);
+    return st;
+  };
+  for (const n of nodes || []) visit(n.id);
+  return { stats: memo, children, byId };
+}
 
 /* ------------------------------------------------------------------------- */
 /* Theme / language                                                           */
@@ -694,7 +796,8 @@ async function selectCourse(courseId, nodeId, opts = {}) {
     state.nodes = data.nodes || [];
     state.outline = data.outline || [];
     state.exerciseCounts = data.exercise_counts || {};
-    state.treeCollapsed = new Set();
+    state.treeCollapsed = defaultCollapsedChapters(state.nodes);
+    state.outlineCollapsed = defaultCollapsedChapters(state.nodes);
     state.treeNeedsFit = true;
     let target = nodeId;
     if (!target || !state.nodes.some(n => n.id === target)) {
@@ -723,6 +826,7 @@ async function selectNode(nodeId, opts = {}) {
   if (!nodeId) return;
   const seq = ++state.nodeSeq;
   state.activeNodeId = nodeId;
+  expandAncestors(nodeId);
   localStorage.setItem('forklearn-node:' + state.activeCourseId, nodeId);
   try {
     const detail = await API.get(`/api/nodes/${encodeURIComponent(nodeId)}`);
@@ -738,6 +842,9 @@ async function selectNode(nodeId, opts = {}) {
           state.nodes = courseData.nodes || [];
           state.outline = courseData.outline || [];
           state.exerciseCounts = courseData.exercise_counts || {};
+          state.treeCollapsed = defaultCollapsedChapters(state.nodes);
+          state.outlineCollapsed = defaultCollapsedChapters(state.nodes);
+          expandAncestors(nodeId);
         }
       } catch (e) { /* ignore */ }
     }
@@ -971,21 +1078,33 @@ function buildTreeLayout() {
   const items = [];
   const itemByID = new Map();
   let leafCursor = 0;
+  let chapterOrd = 0;
   function walk(n, depth) {
+    const size = treeCardSize(n);
     const allKids = children.get(n.id) || [];
     const collapsed = state.treeCollapsed.has(n.id);
     const kids = collapsed ? [] : allKids;
+    let ordinal = 0;
+    if (n.kind === 'chapter') {
+      chapterOrd++;
+      ordinal = chapterOrd;
+    }
     let y;
     if (!kids.length) {
-      y = leafCursor * (NODE_H + NODE_GAP_Y);
-      leafCursor++;
+      y = leafCursor;
+      leafCursor += size.h + NODE_GAP_Y;
     } else {
-      const ys = kids.map(k => walk(k, depth + 1).y);
-      y = (ys[0] + ys[ys.length - 1]) / 2;
+      const childItems = kids.map(k => walk(k, depth + 1));
+      const first = childItems[0];
+      const last = childItems[childItems.length - 1];
+      const firstCy = first.y + first.h / 2;
+      const lastCy = last.y + last.h / 2;
+      y = (firstCy + lastCy) / 2 - size.h / 2;
     }
     const item = {
-      node: n, x: depth * (NODE_W + NODE_GAP_X), y, depth,
-      hasChildren: allKids.length > 0, collapsed,
+      node: n, x: 0, y, w: size.w, h: size.h, depth,
+      hasChildren: allKids.length > 0, directChildren: allKids.length,
+      collapsed, chapterOrdinal: ordinal,
     };
     items.push(item);
     itemByID.set(n.id, item);
@@ -993,17 +1112,54 @@ function buildTreeLayout() {
   }
   roots.forEach(r => walk(r, 0));
 
+  // Assign column X by the widest card at each depth with generous horizontal spacing.
+  const colW = [];
+  for (const it of items) colW[it.depth] = Math.max(colW[it.depth] || 0, it.w);
+  const colX = [0];
+  for (let d = 1; d < colW.length; d++) colX[d] = colX[d - 1] + (colW[d - 1] || 0) + NODE_GAP_X;
+  let minY = Infinity;
+  for (const it of items) {
+    it.x = colX[it.depth] || 0;
+    if (it.y < minY) minY = it.y;
+  }
+  if (!isFinite(minY)) minY = 0;
+  let width = 0, height = 0;
+  for (const it of items) {
+    it.y -= minY;
+    width = Math.max(width, it.x + it.w);
+    height = Math.max(height, it.y + it.h);
+  }
+
+  // Active path highlight in the SVG edge layer.
+  const activePath = new Set();
+  {
+    let cur = byId.get(state.activeNodeId);
+    const seen = new Set();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      activePath.add(cur.id);
+      cur = cur.parent_id ? byId.get(cur.parent_id) : null;
+    }
+  }
   const edges = [];
   for (const item of items) {
     const pid = item.node.parent_id;
     if (!pid || pid === item.node.id) continue;
     const parentItem = itemByID.get(pid);
-    if (parentItem) edges.push({ parent: parentItem, child: item });
-  }
-  let width = 0, height = 0;
-  for (const it of items) {
-    width = Math.max(width, it.x + NODE_W);
-    height = Math.max(height, it.y + NODE_H);
+    if (!parentItem) continue;
+    const px = parentItem.x + parentItem.w;
+    const py = parentItem.y + parentItem.h / 2;
+    const cx = item.x;
+    const cy = item.y + item.h / 2;
+    const mid = Math.max(28, (cx - px) / 2);
+    edges.push({
+      parent: parentItem,
+      child: item,
+      px, py, cx, cy,
+      d: `M ${px} ${py} C ${px + mid} ${py}, ${cx - mid} ${cy}, ${cx} ${cy}`,
+      isFork: item.node.kind === 'fork' || parentItem.node.kind === 'fork',
+      active: activePath.has(parentItem.node.id) && activePath.has(item.node.id),
+    });
   }
   return { items, edges, width, height };
 }
@@ -1014,32 +1170,71 @@ function renderTreeView() {
   const layout = buildTreeLayout();
   state.lastTreeLayout = layout;
   const activeId = state.activeNodeId;
+  const { stats } = computeNodeStats(state.nodes);
   const edgesHTML = layout.edges.map(e => {
-    const px = e.parent.x + NODE_W, py = e.parent.y + NODE_H / 2;
-    const cx = e.child.x, cy = e.child.y + NODE_H / 2;
-    const mid = Math.max(24, (cx - px) / 2);
-    return `<path d="M ${px} ${py} C ${px + mid} ${py}, ${cx - mid} ${cy}, ${cx} ${cy}" />`;
+    const cls = [e.isFork ? 'fork' : '', e.active ? 'active' : ''].filter(Boolean).join(' ');
+    const clsAttr = cls ? ` class="tree-edge ${cls}"` : ' class="tree-edge"';
+    return `<path${clsAttr} d="${e.d}"/><circle class="tree-port ${cls}" cx="${e.px}" cy="${e.py}" r="2.8"/><circle class="tree-port ${cls}" cx="${e.cx}" cy="${e.cy}" r="2.8"/>`;
   }).join('');
   const cardsHTML = layout.items.map(it => {
     const n = it.node;
-    const count = state.exerciseCounts[n.id] || 0;
-    const quote = n.quote_text ? `<span class="tree-quote">“${esc(truncate(n.quote_text, 20))}”</span>` : '';
-    const genLabelText = n.kind === 'fork' ? t('kindFork') : (n.content_md ? '' : t('generateLecture'));
+    const st = stats.get(n.id) || { directChildren: it.directChildren, forks: 0, exercises: 0, chapters: 0, mastered: 0, leaves: 0 };
+    const isActive = n.id === activeId;
+    const status = n.learn_status || 'todo';
+    const isPending = !!(n.is_fallback_node || n.gen_status === 'failed');
+    const statusCls = isPending ? 'status-todo' : ('status-' + status);
     const toggle = it.hasChildren
-      ? `<button class="tree-toggle" data-action="toggle-tree" data-node-id="${esc(n.id)}" title="${esc(it.collapsed ? t('expand') : t('collapse'))}">${it.collapsed ? '+' : '−'}</button>`
+      ? `<button class="tree-toggle ${it.collapsed ? 'collapsed' : ''}" data-action="toggle-tree" data-node-id="${esc(n.id)}" title="${esc(it.collapsed ? t('expand') : t('collapse'))}">${it.collapsed ? `+${it.directChildren}` : '−'}</button>`
       : '';
-    return `<div class="tree-card kind-${esc(n.kind)} ${n.id === activeId ? 'active' : ''}" data-action="open-node" data-node-id="${esc(n.id)}" style="left:${it.x}px;top:${it.y}px;width:${NODE_W}px;height:${NODE_H}px;">
-      <div class="tree-card-head">
-        <span class="status-dot status-${esc(n.learn_status || 'todo')}"></span>
-        <span class="kind-badge kind-${esc(n.kind)}">${esc(kindLabel(n.kind))}</span>
-        <span class="tree-card-title">${esc(cleanTitle(n.title))}</span>
-        ${toggle}
-      </div>
-      <div class="tree-card-meta">
-        ${genLabelText ? `<span>${esc(genLabelText)}</span>` : `<span>${esc(truncate(n.summary || '', 24))}</span>`}
-        ${count ? `<span>· ${count}</span>` : ''}
-        ${quote}
-      </div>
+    let inner = '';
+    if (n.kind === 'root') {
+      inner = `
+        <div class="tree-card-head root-head">
+          <span class="tree-card-overline root-overline">${esc(t('rootOverline'))}</span>
+          <span class="tree-card-stats">${esc(t('rootStats', st.chapters, st.mastered, st.leaves))}</span>
+          ${toggle}
+        </div>
+        <div class="tree-card-title">${esc(cleanTitle(n.title))}</div>`;
+    } else if (n.kind === 'fork') {
+      inner = `
+        <div class="tree-card-head">
+          <span class="status-dot ${statusCls}"></span>
+          <span class="tree-card-overline fork-overline">⎇ ${esc(t('forkBranch'))}</span>
+          ${toggle}
+        </div>
+        <div class="tree-card-title">${esc(cleanTitle(n.title))}</div>`;
+    } else if (n.kind === 'chapter') {
+      const overline = titleHasChapterNumber(n.title) ? kindLabel('chapter') : t('chapterN', it.chapterOrdinal || 1);
+      const accent = isActive ? 'learning' : (status === 'mastered' ? 'mastered' : (status === 'learning' ? 'learning' : 'todo'));
+      const pill = it.directChildren > 0 ? `<span class="tree-card-pill">${esc(t('sectionsCount', it.directChildren))}</span>` : '';
+      const ratio = st.leaves > 0 ? clamp(st.mastered / st.leaves, 0, 1) : 0;
+      const progress = (it.directChildren > 0 && st.leaves > 0)
+        ? `<div class="tree-progress"><span class="progress-${accent}" style="width:${Math.round(ratio * 100)}%"></span></div>`
+        : '';
+      inner = `<span class="tree-accent accent-${accent}"></span>
+        <div class="tree-card-head">
+          <span class="status-dot ${statusCls}"></span>
+          <span class="tree-card-overline">${esc(overline)}</span>
+          ${pill}
+          ${toggle}
+        </div>
+        <div class="tree-card-title">${esc(cleanTitle(n.title))}</div>
+        ${progress}`;
+    } else {
+      const parts = [t('sectionOverline')];
+      if (!isPending && n.content_md) parts.push(t('alreadyCompiled'));
+      if (st.forks > 0) parts.push('⎇' + st.forks);
+      if (st.exercises > 0) parts.push('✎' + st.exercises);
+      inner = `
+        <div class="tree-card-head">
+          <span class="status-dot ${statusCls}"></span>
+          <span class="tree-card-overline">${esc(parts.join(' · '))}</span>
+          ${toggle}
+        </div>
+        <div class="tree-card-title">${esc(cleanTitle(n.title))}</div>`;
+    }
+    return `<div class="tree-card kind-${esc(n.kind)} ${isActive ? 'active' : ''}" data-action="open-node" data-node-id="${esc(n.id)}" style="left:${it.x}px;top:${it.y}px;width:${it.w}px;height:${it.h}px;">
+      ${inner}
     </div>`;
   }).join('');
   main.innerHTML = `<div class="tree-view">
@@ -1149,8 +1344,8 @@ function centerTreeOnActive() {
   const item = layout.items.find(it => it.node.id === node.id);
   if (!item) return;
   const rect = vp.getBoundingClientRect();
-  const cx = item.x + NODE_W / 2;
-  const cy = item.y + NODE_H / 2;
+  const cx = item.x + item.w / 2;
+  const cy = item.y + item.h / 2;
   state.treePan.x = rect.width / 2 - cx * state.treeZoom;
   state.treePan.y = rect.height / 2 - cy * state.treeZoom;
   applyTreeTransform();
@@ -1161,21 +1356,44 @@ function centerTreeOnActive() {
 /* ------------------------------------------------------------------------- */
 function renderOutlineHTML() {
   const rows = state.outline || [];
+  const { children } = computeNodeStats(state.nodes);
+  let hideBelow = -1;
+  const visible = [];
+  for (const row of rows) {
+    const depth = row.depth || 0;
+    if (hideBelow >= 0) {
+      if (depth > hideBelow) continue;
+      hideBelow = -1;
+    }
+    visible.push(row);
+    const childCount = (children.get(row.id) || []).length;
+    if (childCount > 0 && state.outlineCollapsed.has(row.id)) hideBelow = depth;
+  }
+  const allLabel = hasAnyCollapsedOutline() ? t('treeExpand') : t('treeCollapse');
   return `<aside class="outline-pane">
     <div class="pane-head">
       <span class="pane-title">${esc(t('courseOutline'))}</span>
+      <button class="outline-all-btn" data-action="outline-toggle-all" title="${esc(allLabel)}">${esc(allLabel)}</button>
       <button class="icon-btn" data-action="toggle-outline" title="${esc(t('collapse'))}">«</button>
     </div>
     <div class="outline-list">
-      ${rows.map(row => {
+      ${visible.map(row => {
         const depth = row.depth || 0;
+        const kids = children.get(row.id) || [];
+        const hasChildren = kids.length > 0;
+        const collapsed = hasChildren && state.outlineCollapsed.has(row.id);
         const count = state.exerciseCounts[row.id] || 0;
-        return `<button class="outline-row ${row.id === state.activeNodeId ? 'active' : ''}" data-action="open-node" data-node-id="${esc(row.id)}" style="padding-left:${10 + depth * 14}px">
+        const chevron = hasChildren
+          ? `<button class="outline-chevron" data-action="toggle-outline-node" data-node-id="${esc(row.id)}" title="${esc(collapsed ? t('expand') : t('collapse'))}">${collapsed ? '▸' : '▾'}</button>`
+          : `<span class="outline-chevron-spacer"></span>`;
+        return `<div class="outline-row ${row.id === state.activeNodeId ? 'active' : ''}" data-action="open-node" data-node-id="${esc(row.id)}" style="padding-left:${8 + depth * 14}px">
+          ${chevron}
           <span class="status-dot status-${esc(row.learn_status || 'todo')}"></span>
           <span class="outline-kind">${esc(kindLabel(row.kind))}</span>
           <span class="outline-title">${esc(cleanTitle(row.title))}</span>
+          ${collapsed ? `<span class="outline-child-pill">${kids.length}</span>` : ''}
           ${count ? `<span class="outline-count">${count}</span>` : ''}
-        </button>`;
+        </div>`;
       }).join('')}
     </div>
   </aside>`;
@@ -2844,26 +3062,33 @@ async function handleAction(action, el, e) {
     case 'tree-expand':
       state.treeCollapsed = new Set();
       renderMain();
+      fitTree();
       break;
-    case 'tree-collapse': {
-      const byId = new Map(state.nodes.map(n => [n.id, n]));
-      const hasChild = new Set();
-      for (const n of state.nodes) if (n.parent_id && byId.has(n.parent_id)) hasChild.add(n.parent_id);
-      const collapsed = new Set();
-      for (const id of hasChild) {
-        const n = byId.get(id);
-        if (n && n.kind !== 'root') collapsed.add(id);
-      }
-      state.treeCollapsed = collapsed;
+    case 'tree-collapse':
+      state.treeCollapsed = defaultCollapsedChapters(state.nodes);
       renderMain();
+      fitTree();
       break;
-    }
     case 'toggle-tree': {
       const id = el.dataset.nodeId;
       if (!id) return;
       if (state.treeCollapsed.has(id)) state.treeCollapsed.delete(id);
       else state.treeCollapsed.add(id);
       renderMain();
+      break;
+    }
+    case 'toggle-outline-node': {
+      const id = el.dataset.nodeId;
+      if (!id) return;
+      if (state.outlineCollapsed.has(id)) state.outlineCollapsed.delete(id);
+      else state.outlineCollapsed.add(id);
+      refreshOutlineAndHeader();
+      break;
+    }
+    case 'outline-toggle-all': {
+      if (hasAnyCollapsedOutline()) state.outlineCollapsed = new Set();
+      else state.outlineCollapsed = defaultCollapsedChapters(state.nodes);
+      refreshOutlineAndHeader();
       break;
     }
     case 'open-node': await openNode(el.dataset.nodeId); break;

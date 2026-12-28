@@ -2,6 +2,7 @@ package uiapp_test
 
 import (
 	"context"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -70,29 +71,53 @@ func TestTreeCanvasPanZoomCollapseAndCenter(t *testing.T) {
 		t.Fatalf("expected GPU tree canvas control bar text, got %q", tt.Texts())
 	}
 
-	fullLayout := app.ComputeTreeLayout()
-	if len(fullLayout.Nodes) < 8 {
-		t.Fatalf("expected full expanded seed tree (>=8 nodes), got %d", len(fullLayout.Nodes))
-	}
-
-	// Collapse all chapters via toolbar button.
-	if err := tt.Click("收起章"); err != nil {
-		t.Fatalf("expected to click 收起章 button: %v", err)
-	}
-	tt.Frame()
-
+	// Chapters start collapsed by default: only root + chapters are visible.
 	collapsedLayout := app.ComputeTreeLayout()
-	if len(collapsedLayout.Nodes) >= len(fullLayout.Nodes) {
-		t.Fatalf("expected collapsed layout to have fewer nodes: full=%d collapsed=%d", len(fullLayout.Nodes), len(collapsedLayout.Nodes))
+	if len(collapsedLayout.Nodes) >= len(app.Nodes.Peek()) {
+		t.Fatalf("expected default collapsed layout to hide children: visible=%d total=%d", len(collapsedLayout.Nodes), len(app.Nodes.Peek()))
+	}
+	if _, ok := collapsedLayout.ByID["node-ch1-s1"]; ok {
+		t.Fatal("expected section node-ch1-s1 hidden by default")
+	}
+	if _, ok := collapsedLayout.ByID["node-fork-softmax"]; ok {
+		t.Fatal("expected fork node-fork-softmax hidden by default")
+	}
+	if !app.TreeCollapsed.Peek()["node-ch1"] || !app.TreeCollapsed.Peek()["node-ch2"] || !app.TreeCollapsed.Peek()["node-ch3"] {
+		t.Fatalf("expected default TreeCollapsed to collapse all chapters with children, got %+v", app.TreeCollapsed.Peek())
+	}
+	if app.TreeCollapsed.Peek()["node-root"] {
+		t.Fatal("expected root to stay expanded by default")
+	}
+	if !app.OutlineCollapsed.Peek()["node-ch1"] || !app.OutlineCollapsed.Peek()["node-ch2"] {
+		t.Fatalf("expected default OutlineCollapsed to collapse all chapters with children, got %+v", app.OutlineCollapsed.Peek())
 	}
 
-	// Expand all nodes again.
-	if err := tt.Click("全量展开"); err != nil {
-		t.Fatalf("expected to click 全量展开 button: %v", err)
+	// Expand all nodes via toolbar button.
+	if err := tt.Click("一键展开"); err != nil {
+		t.Fatalf("expected to click 一键展开 button: %v", err)
 	}
 	tt.Frame()
-	if len(app.ComputeTreeLayout().Nodes) != len(fullLayout.Nodes) {
-		t.Fatalf("expected full expansion to restore %d nodes, got %d", len(fullLayout.Nodes), len(app.ComputeTreeLayout().Nodes))
+	fullLayout := app.ComputeTreeLayout()
+	if len(fullLayout.Nodes) != len(app.Nodes.Peek()) {
+		t.Fatalf("expected full expansion to show all %d nodes, got %d", len(app.Nodes.Peek()), len(fullLayout.Nodes))
+	}
+	if _, ok := fullLayout.ByID["node-ch1-s1"]; !ok {
+		t.Fatal("expected section node-ch1-s1 visible after 一键展开")
+	}
+	if _, ok := fullLayout.ByID["node-fork-softmax"]; !ok {
+		t.Fatal("expected fork node-fork-softmax visible after 一键展开")
+	}
+
+	// Collapse chapters again via toolbar button.
+	if err := tt.Click("收起小节"); err != nil {
+		t.Fatalf("expected to click 收起小节 button: %v", err)
+	}
+	tt.Frame()
+	if got := len(app.ComputeTreeLayout().Nodes); got != len(collapsedLayout.Nodes) {
+		t.Fatalf("expected 收起小节 to restore default collapsed node count %d, got %d", len(collapsedLayout.Nodes), got)
+	}
+	if _, ok := app.ComputeTreeLayout().ByID["node-ch2-s1"]; ok {
+		t.Fatal("expected section node-ch2-s1 hidden after 收起小节")
 	}
 
 	// Zoom in and out via toolbar controls.
@@ -109,19 +134,150 @@ func TestTreeCanvasPanZoomCollapseAndCenter(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Select a non-root node and center it.
+	// Selecting a nested section auto-expands its ancestor chapter in both trees.
 	app.SelectNode("node-ch2-s1")
 	tt.Frame()
+	if app.TreeCollapsed.Peek()["node-ch2"] {
+		t.Fatal("expected TreeCollapsed ancestor chapter node-ch2 auto-expanded after SelectNode(section)")
+	}
+	if app.OutlineCollapsed.Peek()["node-ch2"] {
+		t.Fatal("expected OutlineCollapsed ancestor chapter node-ch2 auto-expanded after SelectNode(section)")
+	}
+	if !app.TreeCollapsed.Peek()["node-ch1"] {
+		t.Fatal("expected unrelated chapter node-ch1 to remain collapsed")
+	}
+	expandedLayout := app.ComputeTreeLayout()
+	box, ok := expandedLayout.ByID["node-ch2-s1"]
+	if !ok {
+		t.Fatal("expected section node-ch2-s1 visible after auto-expanding ancestor chapter")
+	}
+	if _, ok := expandedLayout.ByID["node-fork-softmax"]; !ok {
+		t.Fatal("expected fork child of node-ch2-s1 visible after auto-expanding ancestor chapter")
+	}
+
+	// Center the selected section.
 	if err := tt.Click("居中当前"); err != nil {
 		t.Fatalf("expected to click 居中当前 button: %v", err)
 	}
 	tt.Frame()
-	if app.TreePanX.Peek() == 0 && app.TreePanY.Peek() == 0 {
-		t.Fatalf("expected CenterActiveNode on non-root section to adjust pan offset")
+	cx, cy := box.Center()
+	zoom := app.TreeZoom.Peek()
+	if math.Abs(float64(app.TreePanX.Peek()+cx*zoom)) > 0.01 || math.Abs(float64(app.TreePanY.Peek()+cy*zoom)) > 0.01 {
+		t.Fatalf("expected CenterActiveNode pan (-cx*zoom, -cy*zoom)=(%.2f, %.2f), got (%.2f, %.2f)",
+			-cx*zoom, -cy*zoom, app.TreePanX.Peek(), app.TreePanY.Peek())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked signal reads in tree canvas test: %v", u)
+	}
+}
+
+func TestStudyOutlineDefaultCollapsedChevronToggleAndSync(t *testing.T) {
+	app, _, _ := newTestApp(t, &stubDialogs{})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1280, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	if !app.OutlineCollapsed.Peek()["node-ch1"] || !app.OutlineCollapsed.Peek()["node-ch2"] || !app.OutlineCollapsed.Peek()["node-ch3"] {
+		t.Fatalf("expected default OutlineCollapsed to collapse all chapters with children, got %+v", app.OutlineCollapsed.Peek())
+	}
+	if app.OutlineCollapsed.Peek()["node-root"] {
+		t.Fatal("expected root expanded by default in OutlineCollapsed")
+	}
+
+	if err := tt.Click("沉浸分屏研读"); err != nil {
+		t.Fatalf("expected to switch to study split view: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("课程目录") {
+		t.Fatalf("expected outline sidebar header, got %q", tt.Texts())
+	}
+
+	// Chapters start collapsed: chapter rows and header toggle visible, section rows hidden.
+	if !tt.HasText("第 1 章 序列建模与自注意力动机") {
+		t.Fatalf("expected chapter title visible in outline, got %q", tt.Texts())
+	}
+	if tt.HasText("1.1 从 RNN 瓶颈到 O(1) 全局注意力") {
+		t.Fatal("expected section 1.1 hidden in outline by default")
+	}
+	if !tt.HasText("一键展开") {
+		t.Fatalf("expected outline header 一键展开 toggle, got %q", tt.Texts())
+	}
+
+	// Click the first chapter chevron to expand only that chapter.
+	chevron, ok := tt.Find("▸")
+	if !ok {
+		t.Fatalf("expected collapsed chapter chevron ▸ in outline, got %q", tt.Texts())
+	}
+	tt.ClickAt(chevron.Center())
+	tt.Frame()
+	if app.OutlineCollapsed.Peek()["node-ch1"] {
+		t.Fatalf("expected chevron click to expand node-ch1, got %+v", app.OutlineCollapsed.Peek())
+	}
+	if !tt.HasText("1.1 从 RNN 瓶颈到 O(1) 全局注意力") {
+		t.Fatalf("expected section 1.1 visible after expanding node-ch1, got %q", tt.Texts())
+	}
+	if tt.HasText("2.1 缩放点积注意力与 Softmax 梯度稳定") {
+		t.Fatal("expected other chapter sections still hidden after expanding only node-ch1")
+	}
+
+	// Click the same chevron location again to collapse node-ch1.
+	tt.ClickAt(chevron.Center())
+	tt.Frame()
+	if !app.OutlineCollapsed.Peek()["node-ch1"] {
+		t.Fatalf("expected second chevron click to collapse node-ch1, got %+v", app.OutlineCollapsed.Peek())
+	}
+	if tt.HasText("1.1 从 RNN 瓶颈到 O(1) 全局注意力") {
+		t.Fatal("expected section 1.1 hidden again after collapsing node-ch1")
+	}
+
+	// Header toggle expands all chapters and flips label.
+	if err := tt.Click("一键展开"); err != nil {
+		t.Fatalf("expected to click outline header 一键展开: %v", err)
+	}
+	tt.Frame()
+	if len(app.OutlineCollapsed.Peek()) != 0 {
+		t.Fatalf("expected 一键展开 to clear OutlineCollapsed, got %+v", app.OutlineCollapsed.Peek())
+	}
+	if !tt.HasText("1.1 从 RNN 瓶颈到 O(1) 全局注意力") || !tt.HasText("2.1 缩放点积注意力与 Softmax 梯度稳定") {
+		t.Fatalf("expected all sections visible after outline 一键展开, got %q", tt.Texts())
+	}
+	if !tt.HasText("收起小节") {
+		t.Fatalf("expected outline header label 收起小节 when fully expanded, got %q", tt.Texts())
+	}
+
+	// Header toggle collapses all chapters again.
+	if err := tt.Click("收起小节"); err != nil {
+		t.Fatalf("expected to click outline header 收起小节: %v", err)
+	}
+	tt.Frame()
+	if !app.OutlineCollapsed.Peek()["node-ch1"] || !app.OutlineCollapsed.Peek()["node-ch2"] || !app.OutlineCollapsed.Peek()["node-ch3"] {
+		t.Fatalf("expected 收起小节 to collapse all chapters, got %+v", app.OutlineCollapsed.Peek())
+	}
+	if tt.HasText("1.1 从 RNN 瓶颈到 O(1) 全局注意力") {
+		t.Fatal("expected section 1.1 hidden after outline 收起小节")
+	}
+	if !tt.HasText("一键展开") {
+		t.Fatalf("expected outline header label 一键展开 after collapsing all, got %q", tt.Texts())
+	}
+
+	// Selecting a nested section auto-expands only its ancestor chapter.
+	app.SelectNode("node-ch2-s1")
+	tt.Frame()
+	if app.OutlineCollapsed.Peek()["node-ch2"] {
+		t.Fatalf("expected SelectNode section to auto-expand parent chapter node-ch2, got %+v", app.OutlineCollapsed.Peek())
+	}
+	if !app.OutlineCollapsed.Peek()["node-ch1"] {
+		t.Fatalf("expected unrelated chapter node-ch1 to stay collapsed, got %+v", app.OutlineCollapsed.Peek())
+	}
+	if !tt.HasText("2.1 缩放点积注意力与 Softmax 梯度稳定") {
+		t.Fatalf("expected selected section 2.1 visible in outline, got %q", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads in outline test: %v", u)
 	}
 }
 

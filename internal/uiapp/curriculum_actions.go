@@ -70,6 +70,9 @@ func (a *App) SelectNode(nodeID string) {
 		a.StatusMessage.Set("")
 	}
 	a.ActiveNodeID.Set(nodeID)
+	// Direct navigation (tree, search, fork creation, selection) must never leave the
+	// active node hidden under a collapsed chapter or section.
+	a.expandAncestorsEverywhere(nodeID)
 	a.loadQuickAsksAsync(nodeID)
 	a.loadExercisesAsync()
 
@@ -242,7 +245,9 @@ func (a *App) PlanCourseOutlineAsync() {
 				return
 			}
 			a.Nodes.Set(res.Nodes)
-			a.ActiveNodeID.Set(pickDefaultNodeID(res.Nodes))
+			chosenID := pickDefaultNodeID(res.Nodes)
+			a.ActiveNodeID.Set(chosenID)
+			a.applyDefaultCollapse(res.Nodes, chosenID)
 			a.LectureProgress.Set(prog)
 			mode := i18n.T("本地骨架")
 			if res.UsedAI {

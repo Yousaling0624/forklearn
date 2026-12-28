@@ -379,11 +379,15 @@ func (a *App) syncDesktopFromStore(courseID, nodeID string) {
 		if snap.coursesOK {
 			a.Courses.Set(snap.courses)
 		}
-		if snap.activeCourseID != "" && snap.activeCourseID != a.ActiveCourseID.Peek() {
+		courseChanged := snap.activeCourseID != "" && snap.activeCourseID != a.ActiveCourseID.Peek()
+		if snap.activeCourseID != "" && courseChanged {
 			a.ActiveCourseID.Set(snap.activeCourseID)
 		}
 		if snap.nodesOK {
 			a.Nodes.Set(snap.nodes)
+			if courseChanged {
+				a.applyDefaultCollapse(snap.nodes, snap.activeNodeID)
+			}
 		}
 		if snap.countsOK {
 			a.ExerciseCounts.Set(snap.counts)
@@ -396,6 +400,7 @@ func (a *App) syncDesktopFromStore(courseID, nodeID string) {
 		}
 		if snap.activeNodeID != "" && snap.activeNodeID != a.ActiveNodeID.Peek() {
 			a.ActiveNodeID.Set(snap.activeNodeID)
+			a.expandAncestorsEverywhere(snap.activeNodeID)
 		}
 		if snap.quickAsksOK {
 			a.QuickAsks.Set(snap.quickAsks)

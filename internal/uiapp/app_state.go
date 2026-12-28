@@ -7,6 +7,7 @@ import (
 	"forklearn/internal/importer"
 	"forklearn/internal/model"
 	"forklearn/internal/runtimeenv"
+	"forklearn/internal/tree"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -139,6 +140,7 @@ type appCurriculumState struct {
 // Learning tree canvas and Fork branch workspace state.
 type appTreeForkState struct {
 	TreeCollapsed        *ui.Signal[map[string]bool]
+	OutlineCollapsed     *ui.Signal[map[string]bool]
 	TreePanX             *ui.Signal[float32]
 	TreePanY             *ui.Signal[float32]
 	TreeZoom             *ui.Signal[float32]
@@ -245,6 +247,7 @@ type appStateInit struct {
 }
 
 func (a *App) initState(in appStateInit) {
+	defaultCollapsed := tree.DefaultCollapsedChapters(in.nodes)
 	a.appCoreState = appCoreState{
 		Courses:          ui.NewSignalFunc(in.courses, coursesEqual),
 		ActiveCourseID:   ui.NewSignal(in.activeCourseID),
@@ -352,7 +355,8 @@ func (a *App) initState(in appStateInit) {
 		StreamingDone:     ui.NewSignal(true),
 	}
 	a.appTreeForkState = appTreeForkState{
-		TreeCollapsed:        ui.NewSignalFunc(map[string]bool{}, boolMapEqual),
+		TreeCollapsed:        ui.NewSignalFunc(cloneBoolMap(defaultCollapsed), boolMapEqual),
+		OutlineCollapsed:     ui.NewSignalFunc(cloneBoolMap(defaultCollapsed), boolMapEqual),
 		TreePanX:             ui.NewSignal[float32](0),
 		TreePanY:             ui.NewSignal[float32](0),
 		TreeZoom:             ui.NewSignal[float32](1.0),
