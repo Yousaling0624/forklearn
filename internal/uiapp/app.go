@@ -151,6 +151,12 @@ type App struct {
 	treeFitPanY       float32
 	treeFitZoom       float32
 
+	// Bubble positioning inputs (main-thread only).
+	lastPointerX, lastPointerY float32
+	lastPointerValid           bool
+	windowSize                 ui.Reader[ui.Size]
+	readerElement              ui.Element
+
 	// Reactive state is grouped by domain in app_state.go. The groups are embedded so
 	// existing selectors such as a.Courses and a.SearchOpen remain unchanged.
 	appCoreState
@@ -453,6 +459,12 @@ func (a *App) View() {
 			a.FileDragOver.Set(false)
 			a.HandleDroppedFiles(files)
 		}).
+		OnPointer(func(ev ui.PointerEvent) {
+			a.recordPointer(ev.Window.X, ev.Window.Y)
+		}).
+		OnPointerMove(func(x, y float32) {
+			a.recordPointer(x, y)
+		}).
 		Children(func() {
 			ui.DynamicOn(a.Language.Get, func(string) {
 				a.renderTopBar()
@@ -544,6 +556,9 @@ func (a *App) View() {
 
 	// Track the laid-out window width so the study split can adapt to narrow windows.
 	rootSize := root.Size()
+	a.windowSize = rootSize
+	a.renderSelectionOverlay()
+
 	ui.Watch(func() int {
 		if w := rootSize.Get().Width; w > 0 && w < narrowLayoutBreakpoint {
 			return 1
@@ -557,6 +572,11 @@ func (a *App) View() {
 	ui.Watch(a.ViewMode.Get, func(mode, prev int) {
 		if mode != prev {
 			a.StatusMessage.Set("")
+			if a.SelectionBubbleStreaming.Peek() {
+				a.CancelQuickAskStream()
+			}
+			a.ClearSelection()
+			a.CloseAnswerBubble()
 		}
 	})
 }

@@ -865,4 +865,11 @@ var englishCatalog = map[string]string{
   ]
 }`,
 	`{"verdict":"correct | partial | incorrect","feedback_md":"诊断评语"}`: `{"verdict":"correct | partial | incorrect","feedback_md":"Diagnostic feedback"}`,
+	"输入问题，Enter 发送":    "Type a question, press Enter to send",
+	"输入你的问题，Enter 发送…": "Type your question, press Enter to send…",
+	"提问":               "Ask",
+	"点击查看回答":           "Click to view answer",
+	"%d 条提问 · 点击查看回答":  "%d questions · Click to view answer",
+	"%d 条提问":           "%d questions",
+	"继续提问":             "Ask follow-up",
 }

@@ -24,6 +24,7 @@ func (a *App) SelectCourse(targetCourseID string, selectNodeID string) {
 	a.CancelForkStream()
 	a.CancelQuickAskStream()
 	a.ClearSelection()
+	a.CloseAnswerBubble()
 	a.HighlightedAnchor.Set(model.QuickAsk{})
 	a.ActiveCourseID.Set(targetCourseID)
 	a.ErrorMessage.Set("")

@@ -176,6 +176,17 @@ type appQuickAskState struct {
 	SelectedTargetType     *ui.Signal[string]
 	SelectedTargetID       *ui.Signal[string]
 	HighlightedAnchor      *ui.Signal[model.QuickAsk]
+
+	// M6 bubble UX: floating selection bubble, inline ask, and clickable answer bubble.
+	SelectionBubbleAsk       *ui.Signal[bool]
+	SelectionBubbleDraft     *ui.Signal[string]
+	SelectionBubbleStreaming *ui.Signal[bool]
+	SelectionAnchorX         *ui.Signal[float32]
+	SelectionAnchorY         *ui.Signal[float32]
+	AnswerBubbleOpen         *ui.Signal[bool]
+	AnswerBubbleQAID         *ui.Signal[string]
+	AnswerAnchorX            *ui.Signal[float32]
+	AnswerAnchorY            *ui.Signal[float32]
 }
 
 // Exercise extraction, grading, batch generation, and manual-entry state.
@@ -354,23 +365,32 @@ func (a *App) initState(in appStateInit) {
 		ForkDrawerWidth:      ui.NewSignal[float32](280),
 	}
 	a.appQuickAskState = appQuickAskState{
-		QuickAsks:              ui.NewSignalFunc(in.quickAsks, quickAsksEqual),
-		QuickAskDraft:          ui.NewSignal(""),
-		QuickAskStreaming:      ui.NewSignal(false),
-		QuickAskStreamPreview:  ui.NewSignal(""),
-		QuickAskStreamDone:     ui.NewSignal(true),
-		QuickAskStreamQuestion: ui.NewSignal(""),
-		QuickAskStreamQuote:    ui.NewSignal(""),
-		QuickAskStreamEngine:   ui.NewSignal(""),
-		RightPanelTab:          ui.NewSignal(RightTabQuickAsk),
-		RightPanelOpen:         ui.NewSignal(true),
-		SelectedQuote:          ui.NewSignal(""),
-		SelectedPrefix:         ui.NewSignal(""),
-		SelectedSuffix:         ui.NewSignal(""),
-		SelectedOccurrence:     ui.NewSignal(1),
-		SelectedTargetType:     ui.NewSignal("lesson"),
-		SelectedTargetID:       ui.NewSignal(""),
-		HighlightedAnchor:      ui.NewSignal(model.QuickAsk{}),
+		QuickAsks:                ui.NewSignalFunc(in.quickAsks, quickAsksEqual),
+		QuickAskDraft:            ui.NewSignal(""),
+		QuickAskStreaming:        ui.NewSignal(false),
+		QuickAskStreamPreview:    ui.NewSignal(""),
+		QuickAskStreamDone:       ui.NewSignal(true),
+		QuickAskStreamQuestion:   ui.NewSignal(""),
+		QuickAskStreamQuote:      ui.NewSignal(""),
+		QuickAskStreamEngine:     ui.NewSignal(""),
+		RightPanelTab:            ui.NewSignal(RightTabQuickAsk),
+		RightPanelOpen:           ui.NewSignal(true),
+		SelectedQuote:            ui.NewSignal(""),
+		SelectedPrefix:           ui.NewSignal(""),
+		SelectedSuffix:           ui.NewSignal(""),
+		SelectedOccurrence:       ui.NewSignal(1),
+		SelectedTargetType:       ui.NewSignal("lesson"),
+		SelectedTargetID:         ui.NewSignal(""),
+		HighlightedAnchor:        ui.NewSignal(model.QuickAsk{}),
+		SelectionBubbleAsk:       ui.NewSignal(false),
+		SelectionBubbleDraft:     ui.NewSignal(""),
+		SelectionBubbleStreaming: ui.NewSignal(false),
+		SelectionAnchorX:         ui.NewSignal[float32](0),
+		SelectionAnchorY:         ui.NewSignal[float32](0),
+		AnswerBubbleOpen:         ui.NewSignal(false),
+		AnswerBubbleQAID:         ui.NewSignal(""),
+		AnswerAnchorX:            ui.NewSignal[float32](0),
+		AnswerAnchorY:            ui.NewSignal[float32](0),
 	}
 	a.appQuizState = appQuizState{
 		Exercises:            ui.NewSignalFunc(in.exercises, exercisesEqual),

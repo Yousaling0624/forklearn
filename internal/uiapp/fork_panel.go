@@ -688,10 +688,10 @@ func (a *App) renderForkWorkspace() {
 	if a.LayoutNarrow.Peek() {
 		padX = 20
 	}
-	ui.Column().Style(readerPaneStyle, s.PaddingX(padX)).Children(func() {
+	pane := ui.Column().Style(readerPaneStyle, s.PaddingX(padX))
+	a.readerElement = pane
+	pane.Children(func() {
 		ui.Column().Style(readerColumnStyle).Children(func() {
-			a.renderSelectionFloatingBar()
-
 			// Scrollable header + conversation list + live streaming assistant bubble.
 			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Column().Style(readerScrollColumnStyle).Children(func() {

@@ -49,8 +49,15 @@ var (
 	)
 )
 
-// ApplySelection stores the active text selection anchor in main-thread signals.
+// ApplySelection stores the active text selection anchor in main-thread signals
+// and anchors the floating selection bubble at the pointer release point (with a
+// reader-center fallback for programmatic selections).
 func (a *App) ApplySelection(targetType, targetID string, anchor QuoteAnchor) {
+	x, y := a.consumePointerOrFallback()
+	a.applySelectionAt(targetType, targetID, anchor, x, y)
+}
+
+func (a *App) applySelectionAt(targetType, targetID string, anchor QuoteAnchor, x, y float32) {
 	q := strings.TrimSpace(anchor.QuoteText)
 	if q == "" {
 		return
@@ -62,15 +69,26 @@ func (a *App) ApplySelection(targetType, targetID string, anchor QuoteAnchor) {
 	if occ <= 0 {
 		occ = 1
 	}
+	if a.SelectionBubbleStreaming.Peek() {
+		a.CancelQuickAskStream()
+	}
 	a.SelectedTargetType.Set(targetType)
 	a.SelectedTargetID.Set(targetID)
 	a.SelectedQuote.Set(q)
 	a.SelectedPrefix.Set(anchor.PrefixText)
 	a.SelectedSuffix.Set(anchor.SuffixText)
 	a.SelectedOccurrence.Set(occ)
+	a.SelectionAnchorX.Set(x)
+	a.SelectionAnchorY.Set(y)
+	if a.SelectionBubbleAsk.Peek() {
+		a.SelectionBubbleAsk.Set(false)
+	}
+	if a.SelectionBubbleDraft.Peek() != "" {
+		a.SelectionBubbleDraft.Set("")
+	}
 }
 
-// ClearSelection clears the current text selection state and hides the floating bar.
+// ClearSelection clears the current text selection state and hides the floating bubble.
 func (a *App) ClearSelection() {
 	if a.SelectedQuote.Peek() != "" {
 		a.SelectedQuote.Set("")
@@ -83,6 +101,12 @@ func (a *App) ClearSelection() {
 	}
 	if a.SelectedOccurrence.Peek() != 1 {
 		a.SelectedOccurrence.Set(1)
+	}
+	if a.SelectionBubbleAsk.Peek() {
+		a.SelectionBubbleAsk.Set(false)
+	}
+	if a.SelectionBubbleDraft.Peek() != "" {
+		a.SelectionBubbleDraft.Set("")
 	}
 }
 
@@ -110,6 +134,8 @@ func (a *App) StartForkFromSelection() {
 
 // CancelQuickAskStream cancels any in-flight QuickAsk streaming request and resets transient preview signals.
 func (a *App) CancelQuickAskStream() {
+	wasBubbleStream := a.SelectionBubbleStreaming.Peek()
+	bubbleQuestion := a.QuickAskStreamQuestion.Peek()
 	a.quickAskStreamSeq.Add(1)
 	a.quickAskStreamCancelMu.Lock()
 	cancel := a.quickAskStreamCancel
@@ -135,6 +161,14 @@ func (a *App) CancelQuickAskStream() {
 	}
 	if a.QuickAskStreamEngine.Peek() != "" {
 		a.QuickAskStreamEngine.Set("")
+	}
+	if wasBubbleStream {
+		if a.SelectionBubbleStreaming.Peek() {
+			a.SelectionBubbleStreaming.Set(false)
+		}
+		if bubbleQuestion != "" && a.SelectionBubbleDraft.Peek() == "" {
+			a.SelectionBubbleDraft.Set(bubbleQuestion)
+		}
 	}
 }
 
@@ -225,6 +259,10 @@ func (a *App) SubmitRightPanelFork() {
 // SubmitQuickAskForNode streams a lightweight QuickAsk answer via the active AI engine (with offline fallback)
 // and persists the completed annotation to SQLite quick_asks.
 func (a *App) SubmitQuickAskForNode(nodeID, question string, anchor QuoteAnchor, targetType, targetID string) {
+	a.submitQuickAskForNode(nodeID, question, anchor, targetType, targetID, true, false)
+}
+
+func (a *App) submitQuickAskForNode(nodeID, question string, anchor QuoteAnchor, targetType, targetID string, openRightPanel, fromBubble bool) {
 	nodeID = strings.TrimSpace(nodeID)
 	question = strings.TrimSpace(question)
 	if nodeID == "" || question == "" {
@@ -257,8 +295,10 @@ func (a *App) SubmitQuickAskForNode(nodeID, question string, anchor QuoteAnchor,
 		targetID = nodeID
 	}
 
-	a.RightPanelTab.Set(RightTabQuickAsk)
-	a.RightPanelOpen.Set(true)
+	if openRightPanel {
+		a.RightPanelTab.Set(RightTabQuickAsk)
+		a.RightPanelOpen.Set(true)
+	}
 	a.QuickAskStreaming.Set(true)
 	a.QuickAskStreamDone.Set(false)
 	a.QuickAskStreamPreview.Set("")
@@ -266,6 +306,12 @@ func (a *App) SubmitQuickAskForNode(nodeID, question string, anchor QuoteAnchor,
 	a.QuickAskStreamQuote.Set(anchor.QuoteText)
 	a.QuickAskStreamEngine.Set("")
 	a.ErrorMessage.Set("")
+	if fromBubble {
+		a.SelectionBubbleAsk.Set(true)
+		a.SelectionBubbleStreaming.Set(true)
+	}
+	bubbleAnchorX := a.SelectionAnchorX.Peek()
+	bubbleAnchorY := a.SelectionAnchorY.Peek()
 
 	go func() {
 		defer func() {
@@ -380,14 +426,39 @@ func (a *App) SubmitQuickAskForNode(nodeID, question string, anchor QuoteAnchor,
 			a.QuickAskStreamPreview.Set("")
 			a.QuickAskStreamQuestion.Set("")
 			a.QuickAskStreamQuote.Set("")
+			if fromBubble {
+				if a.SelectionBubbleStreaming.Peek() {
+					a.SelectionBubbleStreaming.Set(false)
+				}
+			}
 			if saveErr != nil {
 				a.ErrorMessage.Set(i18n.Tf("保存提问批注失败：%s", saveErr.Error()))
+				if fromBubble {
+					if a.SelectionBubbleAsk.Peek() {
+						a.SelectionBubbleAsk.Set(false)
+					}
+					if a.SelectionBubbleDraft.Peek() == "" {
+						a.SelectionBubbleDraft.Set(question)
+					}
+				}
 				return
 			}
 			if a.ActiveNodeID.Peek() == nodeID && listErr == nil {
 				a.QuickAsks.Set(items)
 			}
 			_ = saved
+			if fromBubble {
+				if a.SelectionBubbleAsk.Peek() {
+					a.SelectionBubbleAsk.Set(false)
+				}
+				if a.SelectionBubbleDraft.Peek() != "" {
+					a.SelectionBubbleDraft.Set("")
+				}
+				a.ClearSelection()
+				if saved.ID != "" {
+					a.openAnswerBubbleAt(saved.ID, bubbleAnchorX, bubbleAnchorY)
+				}
+			}
 			a.StatusMessage.Set(i18n.T("已保存提问批注"))
 		})
 	}()
@@ -416,6 +487,22 @@ func (a *App) DeleteQuickAskAsync(id string) {
 		a.Post(func() {
 			if a.HighlightedAnchor.Peek().ID == id {
 				a.HighlightedAnchor.Set(model.QuickAsk{})
+			}
+			if a.AnswerBubbleOpen.Peek() && a.AnswerBubbleQAID.Peek() == id {
+				remaining := ""
+				if _, group, ok := answerBubbleQAs(a.QuickAsks.Peek(), id); ok {
+					for _, g := range group {
+						if g.ID != id {
+							remaining = g.ID
+							break
+						}
+					}
+				}
+				if remaining != "" {
+					a.AnswerBubbleQAID.Set(remaining)
+				} else {
+					a.CloseAnswerBubble()
+				}
 			}
 			if a.ActiveNodeID.Peek() == nodeID && listErr == nil {
 				a.QuickAsks.Set(items)
