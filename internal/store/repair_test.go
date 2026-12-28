@@ -1008,3 +1008,148 @@ func TestOpenAutoRepairsFlattenedSiblingSubsectionsCaseB(t *testing.T) {
 		t.Errorf("repair after auto-repair modified %d nodes, want 0", modified)
 	}
 }
+
+// TestRepairPreservesEmbeddedSubsectionsWithoutDuplication covers the real-world shape where a
+// section's source span already contains its N.M.K subsections (including their own ### inner
+// headings), while the same subsections also exist as separate legacy nodes. Folding must delete
+// those nodes without appending a second copy of the body.
+func TestRepairPreservesEmbeddedSubsectionsWithoutDuplication(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	const courseID = "compile-embedded"
+	if err := st.CreateCourse(ctx, model.Course{
+		ID:      courseID,
+		Title:   "编译原理（内嵌小节）",
+		DirName: courseID,
+	}); err != nil {
+		t.Fatalf("create course: %v", err)
+	}
+	createRepairTestNode(t, st, model.Node{
+		ID: "root_emb", CourseID: courseID, TrunkAncestorID: "root_emb",
+		Kind: model.NodeKindRoot, OrderIndex: 0, Title: "编译原理（内嵌小节）",
+		ContentMD: "# 编译原理（内嵌小节）\n",
+	})
+	createRepairTestNode(t, st, model.Node{
+		ID: "ch3_emb", CourseID: courseID, ParentID: "root_emb", TrunkAncestorID: "ch3_emb",
+		Kind: model.NodeKindChapter, OrderIndex: 1, Title: "第3章 语法分析",
+		ContentMD: "# 第3章 语法分析\n",
+	})
+
+	m34Content := strings.Join([]string{
+		"# 3.4 自上而下分析方法",
+		"",
+		"3.4 引言。",
+		"",
+		"### 3.4.1 LL(1)分析法",
+		"",
+		"LL(1) 正文。",
+		"",
+		"### LL(1)分析器的逻辑结构",
+		"",
+		"结构正文。",
+		"",
+		"### 3.4.2 递归下降分析法",
+		"",
+		"递归正文。",
+	}, "\n")
+	createRepairTestNode(t, st, model.Node{
+		ID: "m34_emb", CourseID: courseID, ParentID: "root_emb", TrunkAncestorID: "m34_emb",
+		Kind: model.NodeKindChapter, OrderIndex: 2, Title: "3.4 自上而下分析方法",
+		ContentMD: m34Content, LearnStatus: model.LearnStatusLearning,
+	})
+	createRepairTestNode(t, st, model.Node{
+		ID: "s341_emb", CourseID: courseID, ParentID: "m34_emb", TrunkAncestorID: "s341_emb",
+		Kind: model.NodeKindSection, OrderIndex: 1, Title: "3.4.1 LL(1)分析法",
+		ContentMD:   "## 3.4.1 LL(1)分析法\n\nLL(1) 正文。\n\n### LL(1)分析器的逻辑结构\n\n结构正文。",
+		LearnStatus: model.LearnStatusMastered,
+	})
+	createRepairTestNode(t, st, model.Node{
+		ID: "s342_emb", CourseID: courseID, ParentID: "m34_emb", TrunkAncestorID: "s342_emb",
+		Kind: model.NodeKindSection, OrderIndex: 2, Title: "3.4.2 递归下降分析法",
+		ContentMD: "## 3.4.2 递归下降分析法\n\n递归正文。",
+	})
+
+	// Case B: flattened sibling N.M.K section next to a parent that already embeds it.
+	s35Content := strings.Join([]string{
+		"## 3.5 自下而上分析方法",
+		"",
+		"3.5 引言。",
+		"",
+		"### 3.5.2 SLR(1) 分析法",
+		"",
+		"SLR 正文。",
+		"",
+		"### SLR 分析表的构造",
+		"",
+		"分析表正文。",
+	}, "\n")
+	createRepairTestNode(t, st, model.Node{
+		ID: "s35_emb", CourseID: courseID, ParentID: "ch3_emb", TrunkAncestorID: "s35_emb",
+		Kind: model.NodeKindSection, OrderIndex: 3, Title: "3.5 自下而上分析方法",
+		ContentMD: s35Content,
+	})
+	createRepairTestNode(t, st, model.Node{
+		ID: "s352_emb", CourseID: courseID, ParentID: "ch3_emb", TrunkAncestorID: "s352_emb",
+		Kind: model.NodeKindSection, OrderIndex: 4, Title: "3.5.2 SLR(1) 分析法",
+		ContentMD:   "## 3.5.2 SLR(1) 分析法\n\nSLR 正文。\n\n### SLR 分析表的构造\n\n分析表正文。",
+		LearnStatus: model.LearnStatusMastered,
+	})
+
+	modified, err := st.RepairMisplacedSectionChapters(ctx)
+	if err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	if modified == 0 {
+		t.Fatal("expected repair to modify nodes")
+	}
+
+	nodes, err := st.ListNodes(ctx, courseID)
+	if err != nil {
+		t.Fatalf("list nodes: %v", err)
+	}
+	assertNoSubsectionSectionNodes(t, nodes)
+	byID := repairNodesByID(nodes)
+	for _, foldedID := range []string{"s341_emb", "s342_emb", "s352_emb"} {
+		if _, exists := byID[foldedID]; exists {
+			t.Errorf("folded subsection node %s still exists", foldedID)
+		}
+	}
+
+	m34 := byID["m34_emb"]
+	if m34.Kind != model.NodeKindSection || m34.ParentID != "ch3_emb" {
+		t.Errorf("m34_emb = (kind=%q parent=%q), want section under ch3_emb", m34.Kind, m34.ParentID)
+	}
+	if m34.ContentMD != m34Content {
+		t.Errorf("m34_emb content changed during fold (likely duplicated):\n--- got ---\n%s\n--- want ---\n%s", m34.ContentMD, m34Content)
+	}
+	for _, item := range []struct{ heading, body string }{
+		{"### 3.4.1 LL(1)分析法", "LL(1) 正文。"},
+		{"### LL(1)分析器的逻辑结构", "结构正文。"},
+		{"### 3.4.2 递归下降分析法", "递归正文。"},
+	} {
+		assertHeadingOnce(t, "m34_emb", m34.ContentMD, item.heading)
+		assertBodyOnce(t, "m34_emb", m34.ContentMD, item.body)
+	}
+
+	s35 := byID["s35_emb"]
+	if s35.ContentMD != s35Content {
+		t.Errorf("s35_emb content changed during fold (likely duplicated):\n--- got ---\n%s\n--- want ---\n%s", s35.ContentMD, s35Content)
+	}
+	assertHeadingOnce(t, "s35_emb", s35.ContentMD, "### 3.5.2 SLR(1) 分析法")
+	assertBodyOnce(t, "s35_emb", s35.ContentMD, "SLR 正文。")
+	assertBodyOnce(t, "s35_emb", s35.ContentMD, "分析表正文。")
+
+	// Idempotent second pass.
+	secondModified, err := st.RepairMisplacedSectionChapters(ctx)
+	if err != nil {
+		t.Fatalf("second repair: %v", err)
+	}
+	if secondModified != 0 {
+		t.Errorf("second repair modified %d nodes, want 0", secondModified)
+	}
+}

@@ -203,6 +203,18 @@ func bodyAlreadyPresent(sectionText, body string) bool {
 	return compactBody != "" && strings.Contains(compactSection, compactBody)
 }
 
+// isSiblingSubsectionHeading reports whether nextTitle is a numbered heading at the same depth
+// as the current subsection but for a different section number, e.g. "3.4.2 ..." while scanning
+// inside "3.4.1 ...". Unnumbered equal-level headings are treated as inner headings of the
+// normalized subsection.
+func isSiblingSubsectionHeading(nextTitle string, current SectionNumberInfo) bool {
+	nextInfo, ok := ParseSectionNumber(strings.TrimSpace(nextTitle))
+	if !ok {
+		return false
+	}
+	return nextInfo.Depth == current.Depth && nextInfo.Full != current.Full
+}
+
 // foldIntoExistingHeading inserts body under an existing heading matching title, avoiding
 // duplicate headings and duplicate content. It returns the updated content and whether a
 // matching heading was found.
@@ -214,6 +226,7 @@ func foldIntoExistingHeading(parent, title, body string) (string, bool) {
 	inFence := false
 	headingIdx := -1
 	headingLevel := 0
+	headingTitle := ""
 	for i, raw := range lines {
 		trimmed := strings.TrimSpace(raw)
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
@@ -236,11 +249,18 @@ func foldIntoExistingHeading(parent, title, body string) (string, bool) {
 		if headingMatchesTitle(hTitle, title) {
 			headingIdx = i
 			headingLevel = level
+			headingTitle = hTitle
 		}
 	}
 	if headingIdx < 0 {
 		return parent, false
 	}
+	// Normalized N.M.K subsection headings are promoted to "###", the same level as their own
+	// inner headings (e.g. "### LL(1)分析器的逻辑结构及工作过程"). In that case only a sibling
+	// numbered subsection heading may terminate the section, otherwise the body range would be
+	// cut at the first inner heading and the already-present body would be appended again.
+	headingInfo, headingNumbered := ParseSectionNumber(strings.TrimSpace(headingTitle))
+	subsectionHeading := headingNumbered && headingInfo.Depth > 2 && headingLevel >= 3
 	endIdx := len(lines)
 	inFence = false
 	for i := headingIdx + 1; i < len(lines); i++ {
@@ -252,11 +272,19 @@ func foldIntoExistingHeading(parent, title, body string) (string, bool) {
 		if inFence {
 			continue
 		}
-		level, _, ok := parseATXHeadingLine(lines[i])
-		if ok && level <= headingLevel {
+		level, nextTitle, ok := parseATXHeadingLine(lines[i])
+		if !ok || level > headingLevel {
+			continue
+		}
+		if level < headingLevel {
 			endIdx = i
 			break
 		}
+		if subsectionHeading && !isSiblingSubsectionHeading(nextTitle, headingInfo) {
+			continue
+		}
+		endIdx = i
+		break
 	}
 	sectionText := strings.Join(lines[headingIdx+1:endIdx], "\n")
 	if strings.TrimSpace(body) == "" || bodyAlreadyPresent(sectionText, body) {
