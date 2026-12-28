@@ -23,7 +23,7 @@ const I18N = {
     statusTodo: '待学习', statusLearning: '学习中', statusMastered: '已掌握',
     outline: '课程大纲', courseOutline: '课程大纲', collapse: '收起', expand: '展开',
     treeFit: '适应窗口', treeCenter: '定位当前', treeExpand: '一键展开', treeCollapse: '收起小节',
-    treeHint: '拖拽平移 · 滚轮缩放',
+    treeHint: '主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放',
     rootOverline: '课程总纲', sectionOverline: '小节', sectionsCount: '{0} 节',
     rootStats: '{0} 章 · {1}/{2} 已掌握', chapterN: '第 {0} 章', alreadyCompiled: '已精编',
     generateLecture: '生成精讲', regenerateLecture: '重新生成精讲', generating: '正在生成…',
@@ -38,6 +38,7 @@ const I18N = {
     noQuickAsks: '划选讲义或对话中的文字即可快速提问，批注会显示在这里。',
     noForks: '当前节点还没有分支。', noExercises: '还没有随堂习题，试试上方 AI 出题或提取例题。',
     annotations: '提问批注', quickAsk: '快速提问', toFork: '转为分支', continueAsk: '继续提问',
+    quotePrefix: '引用：',
     askPlaceholder: '就这段内容提问…', continueAskPlaceholder: '继续追问…',
     quickAskSaved: '提问已保存并高亮标注', locate: '定位',
     panelAskPlaceholder: '直接向 AI 提问…',
@@ -87,7 +88,7 @@ const I18N = {
     statusTodo: 'To learn', statusLearning: 'Learning', statusMastered: 'Mastered',
     outline: 'Outline', courseOutline: 'Course outline', collapse: 'Collapse', expand: 'Expand',
     treeFit: 'Fit view', treeCenter: 'Center active', treeExpand: 'Expand all', treeCollapse: 'Collapse sections',
-    treeHint: 'Drag to pan · Scroll to zoom',
+    treeHint: 'Vertical trunk with alternating left/right chapters · Drag to pan · Scroll to zoom',
     rootOverline: 'Course outline', sectionOverline: 'Section', sectionsCount: '{0} sections',
     rootStats: '{0} chapters · {1}/{2} mastered', chapterN: 'Chapter {0}', alreadyCompiled: 'Compiled',
     generateLecture: 'Generate lecture', regenerateLecture: 'Regenerate lecture', generating: 'Generating…',
@@ -102,6 +103,7 @@ const I18N = {
     noQuickAsks: 'Select text in the lecture or conversation to ask a quick question. Annotations appear here.',
     noForks: 'No branches under this node yet.', noExercises: 'No exercises yet. Try AI generation or extract examples above.',
     annotations: 'Annotations', quickAsk: 'Quick ask', toFork: 'To branch', continueAsk: 'Follow up',
+    quotePrefix: 'Quote: ',
     askPlaceholder: 'Ask about this passage…', continueAskPlaceholder: 'Follow-up question…',
     quickAskSaved: 'Question saved and highlighted', locate: 'Locate',
     panelAskPlaceholder: 'Ask AI directly…',
@@ -304,6 +306,7 @@ const state = {
   forkStreaming: null,
   forkAbort: null,
   panelAsk: null,
+  panelQuote: null,
   quizBusy: false,
   quizError: '',
   quizForm: { count: 3, type: 'mixed', diff: 'medium', focus: '', subtree: false },
@@ -320,8 +323,14 @@ const TREE_CARD_SIZES = {
   section: { w: 232, h: 66 },
   fork: { w: 220, h: 62 },
 };
-const NODE_GAP_X = 76;
-const NODE_GAP_Y = 24;
+const TREE_SPINE_GAP_X = 88;
+const TREE_BRANCH_INDENT_X = 64;
+const TREE_CHAPTER_BAND_GAP_Y = 76;
+const TREE_CHAPTER_ATTACH_LEAD_Y = 26;
+const TREE_BRANCH_GAP_Y = 26;
+const TREE_SIBLING_GAP_Y = 14;
+const TREE_SPINE_TAIL_Y = 28;
+const TREE_SPINE_MIN_TAIL_Y = 24;
 
 function treeCardSize(n) {
   return TREE_CARD_SIZES[n && n.kind] || TREE_CARD_SIZES.section;
@@ -813,6 +822,7 @@ async function selectCourse(courseId, nodeId, opts = {}) {
       state.activeNodeId = '';
       state.nodeDetail = null;
       state.quickAsks = [];
+      state.panelQuote = null;
       state.exercises = [];
       state.messages = [];
     }
@@ -862,6 +872,7 @@ async function selectNode(nodeId, opts = {}) {
     state.forkDraft = '';
     state.forkStreaming = null;
     state.panelAsk = null;
+    state.panelQuote = null;
     state.quizError = '';
     state.selectionBubble = null;
     state.answerBubble = null;
@@ -1062,75 +1073,26 @@ function renderMain() {
 function buildTreeLayout() {
   const nodes = state.nodes || [];
   const byId = new Map(nodes.map(n => [n.id, n]));
-  const children = new Map();
-  const roots = [];
-  for (const n of nodes) {
-    if (!n.parent_id || !byId.has(n.parent_id) || n.parent_id === n.id) roots.push(n);
-    else {
-      if (!children.has(n.parent_id)) children.set(n.parent_id, []);
-      children.get(n.parent_id).push(n);
-    }
-  }
   const cmp = (a, b) => (a.order_index - b.order_index) || (a.created_at - b.created_at) || String(a.id).localeCompare(String(b.id));
-  roots.sort(cmp);
+  let root = nodes.find(n => n.kind === 'root');
+  if (!root) {
+    const roots = nodes.filter(n => !n.parent_id || !byId.has(n.parent_id) || n.parent_id === n.id).sort(cmp);
+    root = roots[0] || nodes[0];
+  }
+  if (!root) return { items: [], edges: [], width: 1, height: 1, trunk: null };
+
+  const children = new Map();
+  for (const n of nodes) {
+    if (n.id === root.id) continue;
+    let pid = n.parent_id;
+    if (!pid || pid === n.id || !byId.has(pid)) pid = root.id;
+    if (!children.has(pid)) children.set(pid, []);
+    children.get(pid).push(n);
+  }
   for (const arr of children.values()) arr.sort(cmp);
 
   const items = [];
   const itemByID = new Map();
-  let leafCursor = 0;
-  let chapterOrd = 0;
-  function walk(n, depth) {
-    const size = treeCardSize(n);
-    const allKids = children.get(n.id) || [];
-    const collapsed = state.treeCollapsed.has(n.id);
-    const kids = collapsed ? [] : allKids;
-    let ordinal = 0;
-    if (n.kind === 'chapter') {
-      chapterOrd++;
-      ordinal = chapterOrd;
-    }
-    let y;
-    if (!kids.length) {
-      y = leafCursor;
-      leafCursor += size.h + NODE_GAP_Y;
-    } else {
-      const childItems = kids.map(k => walk(k, depth + 1));
-      const first = childItems[0];
-      const last = childItems[childItems.length - 1];
-      const firstCy = first.y + first.h / 2;
-      const lastCy = last.y + last.h / 2;
-      y = (firstCy + lastCy) / 2 - size.h / 2;
-    }
-    const item = {
-      node: n, x: 0, y, w: size.w, h: size.h, depth,
-      hasChildren: allKids.length > 0, directChildren: allKids.length,
-      collapsed, chapterOrdinal: ordinal,
-    };
-    items.push(item);
-    itemByID.set(n.id, item);
-    return item;
-  }
-  roots.forEach(r => walk(r, 0));
-
-  // Assign column X by the widest card at each depth with generous horizontal spacing.
-  const colW = [];
-  for (const it of items) colW[it.depth] = Math.max(colW[it.depth] || 0, it.w);
-  const colX = [0];
-  for (let d = 1; d < colW.length; d++) colX[d] = colX[d - 1] + (colW[d - 1] || 0) + NODE_GAP_X;
-  let minY = Infinity;
-  for (const it of items) {
-    it.x = colX[it.depth] || 0;
-    if (it.y < minY) minY = it.y;
-  }
-  if (!isFinite(minY)) minY = 0;
-  let width = 0, height = 0;
-  for (const it of items) {
-    it.y -= minY;
-    width = Math.max(width, it.x + it.w);
-    height = Math.max(height, it.y + it.h);
-  }
-
-  // Active path highlight in the SVG edge layer.
   const activePath = new Set();
   {
     let cur = byId.get(state.activeNodeId);
@@ -1138,30 +1100,161 @@ function buildTreeLayout() {
     while (cur && !seen.has(cur.id)) {
       seen.add(cur.id);
       activePath.add(cur.id);
-      cur = cur.parent_id ? byId.get(cur.parent_id) : null;
+      cur = (cur.parent_id && byId.has(cur.parent_id)) ? byId.get(cur.parent_id) : null;
     }
   }
+
+  const heightMemo = new Map();
+  function measureHeight(n) {
+    if (heightMemo.has(n.id)) return heightMemo.get(n.id);
+    const size = treeCardSize(n);
+    heightMemo.set(n.id, size.h);
+    const allKids = children.get(n.id) || [];
+    const kids = state.treeCollapsed.has(n.id) ? [] : allKids;
+    if (!kids.length) return size.h;
+    let total = size.h + TREE_BRANCH_GAP_Y;
+    kids.forEach((ch, i) => {
+      if (i > 0) total += TREE_SIBLING_GAP_Y;
+      total += measureHeight(ch);
+    });
+    heightMemo.set(n.id, total);
+    return total;
+  }
+
+  const rootSize = treeCardSize(root);
+  const rootKids = children.get(root.id) || [];
+  const rootItem = {
+    node: root, x: -rootSize.w / 2, y: 0, w: rootSize.w, h: rootSize.h, depth: 0, wing: 0,
+    hasChildren: rootKids.length > 0, directChildren: rootKids.length,
+    collapsed: state.treeCollapsed.has(root.id), chapterOrdinal: 0,
+  };
+  items.push(rootItem);
+  itemByID.set(root.id, rootItem);
+
+  const branchAttachY = new Map();
+  const trunk = {
+    x: 0,
+    topY: rootSize.h,
+    bottomY: rootSize.h + TREE_SPINE_MIN_TAIL_Y,
+    activeToY: rootSize.h,
+  };
+
+  function placeSubtree(n, wing, chapterOrdinal, depth, topY) {
+    const size = treeCardSize(n);
+    const allKids = children.get(n.id) || [];
+    const collapsed = state.treeCollapsed.has(n.id);
+    const offset = TREE_SPINE_GAP_X + (depth - 1) * TREE_BRANCH_INDENT_X;
+    const x = wing > 0 ? offset : -offset - size.w;
+    const item = {
+      node: n, x, y: topY, w: size.w, h: size.h, depth, wing,
+      hasChildren: allKids.length > 0, directChildren: allKids.length,
+      collapsed, chapterOrdinal,
+    };
+    items.push(item);
+    itemByID.set(n.id, item);
+    if (!allKids.length || collapsed) return;
+    let childTop = topY + size.h + TREE_BRANCH_GAP_Y;
+    for (const ch of allKids) {
+      placeSubtree(ch, wing, chapterOrdinal, depth + 1, childTop);
+      childTop += measureHeight(ch) + TREE_SIBLING_GAP_Y;
+    }
+  }
+
+  if (!rootItem.collapsed && rootKids.length) {
+    let chapterOrd = 0;
+    let miscOrd = 0;
+    let bandTop = rootSize.h + TREE_CHAPTER_BAND_GAP_Y;
+    let lastAttachY = rootSize.h;
+    for (const ch of rootKids) {
+      let wing = 1;
+      let ordinal = 0;
+      if (ch.kind === 'chapter') {
+        chapterOrd++;
+        ordinal = chapterOrd;
+        if (chapterOrd % 2 === 0) wing = -1;
+      } else {
+        miscOrd++;
+        if (miscOrd % 2 === 0) wing = -1;
+      }
+      let attachY = bandTop - TREE_CHAPTER_ATTACH_LEAD_Y;
+      if (attachY < lastAttachY + 16) attachY = lastAttachY + 16;
+      branchAttachY.set(ch.id, attachY);
+      lastAttachY = attachY;
+      placeSubtree(ch, wing, ordinal, 1, bandTop);
+      bandTop += measureHeight(ch) + TREE_CHAPTER_BAND_GAP_Y;
+    }
+    trunk.bottomY = lastAttachY + TREE_SPINE_TAIL_Y;
+    for (const ch of rootKids) {
+      if (activePath.has(ch.id)) {
+        trunk.activeToY = branchAttachY.get(ch.id);
+        break;
+      }
+    }
+  }
+
+  // Shift world coordinates so the canvas starts at (0, 0).
+  let minX = 0, minY = 0;
+  for (const it of items) {
+    if (it.x < minX) minX = it.x;
+    if (it.y < minY) minY = it.y;
+  }
+  const shiftX = -minX, shiftY = -minY;
+  for (const it of items) { it.x += shiftX; it.y += shiftY; }
+  trunk.x += shiftX; trunk.topY += shiftY; trunk.bottomY += shiftY; trunk.activeToY += shiftY;
+  for (const [id, y] of branchAttachY) branchAttachY.set(id, y + shiftY);
+
   const edges = [];
   for (const item of items) {
-    const pid = item.node.parent_id;
-    if (!pid || pid === item.node.id) continue;
+    if (item === rootItem) continue;
+    const n = item.node;
+    let pid = n.parent_id;
+    if (!pid || pid === n.id || !itemByID.has(pid)) pid = root.id;
     const parentItem = itemByID.get(pid);
     if (!parentItem) continue;
-    const px = parentItem.x + parentItem.w;
-    const py = parentItem.y + parentItem.h / 2;
-    const cx = item.x;
-    const cy = item.y + item.h / 2;
-    const mid = Math.max(28, (cx - px) / 2);
+    let fx, fy, tx, ty, c1x, c1y, c2x, c2y;
+    if (parentItem.wing === 0) {
+      // Chapter branch leaves the vertical spine at X=0 and curves outward/down into the card.
+      fx = trunk.x;
+      fy = branchAttachY.has(n.id) ? branchAttachY.get(n.id) : trunk.topY;
+      tx = item.wing > 0 ? item.x : item.x + item.w;
+      ty = item.y + item.h * 0.42;
+      const dx = tx - fx;
+      const dy = ty - fy;
+      c1x = fx; c1y = fy + dy * 0.55;
+      c2x = fx + dx * 0.65; c2y = ty;
+    } else {
+      // Section/fork branch cascades downward and outward on the parent's wing side.
+      const dir = item.wing < 0 ? -1 : 1;
+      if (dir > 0) {
+        fx = parentItem.x + 26;
+        tx = item.x + 26;
+      } else {
+        fx = parentItem.x + parentItem.w - 26;
+        tx = item.x + item.w - 26;
+      }
+      fy = parentItem.y + parentItem.h;
+      ty = item.y;
+      const dx = tx - fx;
+      const dy = ty - fy;
+      c1x = fx + dx * 0.15; c1y = fy + dy * 0.45;
+      c2x = tx - dx * 0.05; c2y = ty - dy * 0.45;
+    }
     edges.push({
       parent: parentItem,
       child: item,
-      px, py, cx, cy,
-      d: `M ${px} ${py} C ${px + mid} ${py}, ${cx - mid} ${cy}, ${cx} ${cy}`,
+      px: fx, py: fy, cx: tx, cy: ty,
+      d: `M ${fx} ${fy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`,
       isFork: item.node.kind === 'fork' || parentItem.node.kind === 'fork',
       active: activePath.has(parentItem.node.id) && activePath.has(item.node.id),
     });
   }
-  return { items, edges, width, height };
+
+  let width = 0, height = trunk.bottomY;
+  for (const it of items) {
+    width = Math.max(width, it.x + it.w);
+    height = Math.max(height, it.y + it.h);
+  }
+  return { items, edges, width: Math.max(width, 1), height: Math.max(height, 1), trunk };
 }
 
 function renderTreeView() {
@@ -1171,6 +1264,15 @@ function renderTreeView() {
   state.lastTreeLayout = layout;
   const activeId = state.activeNodeId;
   const { stats } = computeNodeStats(state.nodes);
+  let spineHTML = '';
+  if (layout.trunk) {
+    const tr = layout.trunk;
+    spineHTML = `<line class="tree-spine" x1="${tr.x}" y1="${tr.topY}" x2="${tr.x}" y2="${tr.bottomY}"/>`;
+    if (tr.activeToY > tr.topY + 0.5) {
+      spineHTML += `<line class="tree-spine active" x1="${tr.x}" y1="${tr.topY}" x2="${tr.x}" y2="${tr.activeToY}"/>`;
+    }
+    spineHTML += `<circle class="tree-spine-cap" cx="${tr.x}" cy="${tr.bottomY}" r="2.4"/>`;
+  }
   const edgesHTML = layout.edges.map(e => {
     const cls = [e.isFork ? 'fork' : '', e.active ? 'active' : ''].filter(Boolean).join(' ');
     const clsAttr = cls ? ` class="tree-edge ${cls}"` : ' class="tree-edge"';
@@ -1247,7 +1349,7 @@ function renderTreeView() {
     </div>
     <div class="tree-viewport" id="tree-viewport">
       <div class="tree-canvas" id="tree-canvas" style="width:${Math.max(layout.width, 1)}px;height:${Math.max(layout.height, 1)}px;">
-        <svg class="tree-edges" width="${Math.max(layout.width, 1)}" height="${Math.max(layout.height, 1)}">${edgesHTML}</svg>
+        <svg class="tree-edges" width="${Math.max(layout.width, 1)}" height="${Math.max(layout.height, 1)}">${spineHTML}${edgesHTML}</svg>
         ${cardsHTML}
       </div>
     </div>
@@ -1273,10 +1375,21 @@ function fitTree() {
   const rect = vp.getBoundingClientRect();
   if (rect.width < 10 || rect.height < 10) return;
   const pad = 60;
-  const zoom = clamp(Math.min((rect.width - pad * 2) / Math.max(layout.width, 1), (rect.height - pad * 2) / Math.max(layout.height, 1)), 0.3, 1.2);
+  const availW = Math.max(rect.width - pad * 2, 120);
+  const availH = Math.max(rect.height - pad * 2, 120);
+  const zx = availW / Math.max(layout.width, 1);
+  const zy = availH / Math.max(layout.height, 1);
+  let zoom = Math.min(zx, zy, 1);
+  // Prefer a comfortable readable zoom (~0.85-1.0) for tall vertical trees instead
+  // of shrinking cards to microscopic size; anchor the tree near the top-center.
+  if (zoom < 0.85 && zy < 0.85 && zx >= 0.85) zoom = 0.85;
+  zoom = clamp(zoom, 0.3, 1.2);
   state.treeZoom = zoom;
+  const contentH = layout.height * zoom;
+  const below = availH - contentH;
+  const topOffset = below > 0 ? pad + below / 2 : pad;
   state.treePan.x = (rect.width - layout.width * zoom) / 2;
-  state.treePan.y = (rect.height - layout.height * zoom) / 2;
+  state.treePan.y = topOffset;
   applyTreeTransform();
 }
 
@@ -1607,9 +1720,16 @@ function renderQuickAskTab(qas) {
   } else {
     html += `<div class="empty-hint">${esc(t('noQuickAsks'))}</div>`;
   }
-  html += `<div class="panel-composer">
-    <input id="panel-ask-input" type="text" placeholder="${esc(t('panelAskPlaceholder'))}" value="${esc(state.panelAsk ? state.panelAsk.question : '')}" ${state.panelAsk && state.panelAsk.streaming ? 'disabled' : ''}>
-    <button class="btn primary" data-action="panel-ask-send" ${state.panelAsk && state.panelAsk.streaming ? 'disabled' : ''}>${state.panelAsk && state.panelAsk.streaming ? esc(t('thinking')) : esc(t('ask'))}</button>
+  const pq = state.panelQuote;
+  const quoteBar = pq && pq.quote
+    ? `<div class="panel-quote qa-quote"><span>${esc(t('quotePrefix'))}“${esc(truncate(pq.quote, 60))}”</span><button class="icon-btn" data-action="panel-quote-clear" title="${esc(t('close'))}">×</button></div>`
+    : '';
+  html += `<div class="panel-composer-wrap">
+    ${quoteBar}
+    <div class="panel-composer">
+      <input id="panel-ask-input" type="text" placeholder="${esc(t('panelAskPlaceholder'))}" value="${esc(state.panelAsk ? state.panelAsk.question : '')}" ${state.panelAsk && state.panelAsk.streaming ? 'disabled' : ''}>
+      <button class="btn primary" data-action="panel-ask-send" ${state.panelAsk && state.panelAsk.streaming ? 'disabled' : ''}>${state.panelAsk && state.panelAsk.streaming ? esc(t('thinking')) : esc(t('ask'))}</button>
+    </div>
   </div>`;
   return html;
 }
@@ -1955,39 +2075,13 @@ function renderSelectionBubble() {
     document.getElementById('bubble-root').appendChild(el);
   }
   const b = state.selectionBubble;
-  if (!b.expanded) {
-    el.innerHTML = `<div class="sel-pill">
-      <button data-action="sel-ask">${esc(t('quickAsk'))}</button>
-      <button data-action="sel-fork">${esc(t('toFork'))}</button>
-      <button data-action="sel-copy">${esc(t('copy'))}</button>
-      <button class="sel-close" data-action="sel-close" title="${esc(t('close'))}">×</button>
-    </div>`;
-  } else {
-    const answerHTML = b.answer ? renderMarkdown(b.answer, { courseId: state.activeCourseId }) : `<span class="muted">${esc(t('thinking'))}</span>`;
-    el.innerHTML = `<div class="sel-card">
-      <div class="sel-quote">“${esc(truncate(b.quote, 140))}”</div>
-      <div class="sel-input-row">
-        <input id="sel-ask-input" type="text" placeholder="${esc(t('askPlaceholder'))}" value="${esc(b.question || '')}" ${b.streaming ? 'disabled' : ''}>
-        <button class="btn primary" data-action="sel-send" ${b.streaming ? 'disabled' : ''}>${b.streaming ? esc(t('thinking')) : esc(t('send'))}</button>
-        <button class="icon-btn" data-action="sel-close" title="${esc(t('close'))}">×</button>
-      </div>
-      ${(b.streaming || b.answer) ? `<div class="sel-answer md-content" id="sel-answer">${answerHTML}</div>` : ''}
-      ${b.error ? `<div class="error-text">${esc(b.error)}</div>` : ''}
-      ${b.done ? `<div class="sel-actions"><button class="btn small" data-action="sel-fork">${esc(t('toFork'))}</button><button class="btn small" data-action="sel-close">${esc(t('done'))}</button></div>` : ''}
-    </div>`;
-  }
+  el.innerHTML = `<div class="sel-pill">
+    <button data-action="sel-ask">${esc(t('quickAsk'))}</button>
+    <button data-action="sel-fork">${esc(t('toFork'))}</button>
+    <button data-action="sel-copy">${esc(t('copy'))}</button>
+    <button class="sel-close" data-action="sel-close" title="${esc(t('close'))}">×</button>
+  </div>`;
   positionFloating(el, b.anchor, 'above');
-  if (b.expanded && !b.streaming && !b.done) {
-    const input = document.getElementById('sel-ask-input');
-    if (input && document.activeElement !== input) input.focus();
-  }
-}
-
-function updateSelectionAnswer() {
-  const b = state.selectionBubble;
-  if (!b) return;
-  const el = document.getElementById('sel-answer');
-  if (el) el.innerHTML = b.answer ? renderMarkdown(b.answer, { courseId: state.activeCourseId }) : `<span class="muted">${esc(t('thinking'))}</span>`;
 }
 
 function closeSelectionBubble() {
@@ -2008,57 +2102,36 @@ function forkFromSelection() {
   openForkModal(state.activeNodeId, info);
 }
 
-async function sendSelectionQuickAsk() {
-  const b = state.selectionBubble;
-  if (!b || b.streaming) return;
-  const input = document.getElementById('sel-ask-input');
-  const question = String((input && input.value) || b.question || '').trim();
-  if (!question) return;
-  b.question = question;
-  b.streaming = true;
-  b.answer = '';
-  b.engine = '';
-  b.offline = false;
-  b.done = false;
-  b.error = '';
-  renderSelectionBubble();
-  const nodeId = state.activeNodeId;
-  await runQuickAsk({
-    nodeId,
-    question,
-    quote_text: b.quote,
-    prefix_text: b.prefix,
-    suffix_text: b.suffix,
-    occurrence: b.occurrence,
-    target_type: b.targetType,
-    target_id: b.targetId,
-    onDelta: (delta, ev) => {
-      b.answer += delta || '';
-      if (ev.engine) b.engine = ev.engine;
-      if (ev.offline) b.offline = true;
-      scheduleStreamUpdate('sel-answer', () => renderMarkdown(b.answer, { courseId: state.activeCourseId }));
-    },
-    onReset: () => {
-      b.answer = '';
-      scheduleStreamUpdate('sel-answer', () => `<span class="muted">${esc(t('thinking'))}</span>`);
-    },
-    onDone: (ev) => {
-      b.streaming = false;
-      b.done = true;
-      if (ev.quick_asks) state.quickAsks = ev.quick_asks;
-      if (ev.quick_ask) b.saved = ev.quick_ask;
-      if (!b.answer && ev.quick_ask) b.answer = ev.quick_ask.answer_md || '';
-      renderSelectionBubble();
-      refreshLectureContent();
-      refreshRightPanel();
-      toast(t('quickAskSaved'));
-    },
-    onError: (msg) => {
-      b.streaming = false;
-      b.error = msg;
-      renderSelectionBubble();
-    },
+function focusPanelAskInput() {
+  requestAnimationFrame(() => {
+    const inp = document.getElementById('panel-ask-input');
+    if (!inp) return;
+    inp.focus();
+    try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) { /* ignore */ }
   });
+}
+
+function openQuickAskSideChat(info) {
+  const src = info || {};
+  const quote = String(src.quote || '').trim();
+  if (quote) {
+    state.panelQuote = {
+      quote,
+      prefix: src.prefix || '',
+      suffix: src.suffix || '',
+      occurrence: Number(src.occurrence) || 1,
+      targetType: src.targetType || src.target_type || 'lesson',
+      targetId: src.targetId || src.target_id || state.activeNodeId,
+    };
+  } else {
+    state.panelQuote = null;
+  }
+  state.rightOpen = true;
+  state.rightTab = 'quickasks';
+  closeSelectionBubble();
+  try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
+  rerenderStudyPreserveScroll();
+  focusPanelAskInput();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2072,17 +2145,7 @@ function anchorRect(el) {
 function openAnswerBubbleFromMark(mark) {
   const ids = (mark.dataset.qaIds || '').split(',').filter(Boolean);
   if (!ids.length) return;
-  state.answerBubble = {
-    ids,
-    anchor: anchorRect(mark),
-    followQAId: null,
-    followQuestion: '',
-    streaming: false,
-    streamText: '',
-    streamEngine: '',
-    streamOffline: false,
-    error: '',
-  };
+  state.answerBubble = { ids, anchor: anchorRect(mark) };
   renderAnswerBubble();
 }
 
@@ -2113,6 +2176,7 @@ function renderAnswerBubble() {
   let html = `<div class="answer-bubble-head"><span>${esc(t('annotations'))} · ${qas.length}</span><div class="spacer"></div><button class="icon-btn" data-action="ans-close" title="${esc(t('close'))}">×</button></div>`;
   for (const qa of qas) {
     html += `<div class="answer-qa">
+      ${qa.quote_text ? `<div class="qa-quote">“${esc(truncate(qa.quote_text, 120))}”</div>` : ''}
       <div class="qa-question">${esc(qa.question)}</div>
       <div class="md-content">${renderMarkdown(qa.answer_md || '', { courseId: state.activeCourseId })}</div>
       <div class="card-foot">
@@ -2122,103 +2186,23 @@ function renderAnswerBubble() {
         <button class="btn small" data-action="ans-fork" data-qa-id="${esc(qa.id)}">${esc(t('toFork'))}</button>
         <button class="btn small danger" data-action="ans-delete" data-qa-id="${esc(qa.id)}">${esc(t('delete'))}</button>
       </div>
-      ${b.followQAId === qa.id ? `<div class="answer-follow">
-        <input id="ans-follow-input" type="text" placeholder="${esc(t('continueAskPlaceholder'))}" value="${esc(b.followQuestion || '')}" ${b.streaming ? 'disabled' : ''}>
-        <button class="btn small primary" data-action="ans-follow-send" ${b.streaming ? 'disabled' : ''}>${b.streaming ? esc(t('thinking')) : esc(t('send'))}</button>
-      </div>` : ''}
     </div>`;
   }
-  if (b.streaming || b.streamText) {
-    html += `<div class="answer-stream">
-      <div class="msg-meta">${esc(t('aiTutor'))}
-        ${b.streamEngine ? `<span class="engine-badge">${esc(b.streamEngine)}</span>` : ''}
-        ${b.streamOffline ? `<span class="badge">${esc(t('offline'))}</span>` : ''}
-      </div>
-      <div class="md-content" id="answer-stream-preview">${b.streamText ? renderMarkdown(b.streamText, { courseId: state.activeCourseId }) : `<span class="muted">${esc(t('thinking'))}</span>`}</div>
-    </div>`;
-  }
-  if (b.error) html += `<div class="error-text">${esc(b.error)}</div>`;
   el.innerHTML = html;
   positionFloating(el, b.anchor, 'right');
-  if (b.followQAId && !b.streaming) {
-    const inp = document.getElementById('ans-follow-input');
-    if (inp && document.activeElement !== inp) inp.focus();
-  }
 }
 
-async function sendAnswerFollowUp() {
-  const b = state.answerBubble;
-  if (!b || b.streaming) return;
-  const input = document.getElementById('ans-follow-input');
-  const question = String((input && input.value) || b.followQuestion || '').trim();
-  if (!question) return;
-  const qa = (state.quickAsks || []).find(q => q.id === b.followQAId);
+function continueAskFromQA(qaId) {
+  const qa = (state.quickAsks || []).find(q => q.id === qaId);
   if (!qa) return;
-  b.followQuestion = question;
-  b.streaming = true;
-  b.streamText = '';
-  b.streamEngine = '';
-  b.streamOffline = false;
-  b.error = '';
-  renderAnswerBubble();
-  const nodeId = state.activeNodeId;
-  await runQuickAsk({
-    nodeId,
-    question,
-    quote_text: qa.quote_text || '',
-    prefix_text: qa.prefix_text || '',
-    suffix_text: qa.suffix_text || '',
+  closeAnswerBubble();
+  openQuickAskSideChat({
+    quote: qa.quote_text || '',
+    prefix: qa.prefix_text || '',
+    suffix: qa.suffix_text || '',
     occurrence: qa.occurrence || 1,
-    target_type: qa.target_type || 'lesson',
-    target_id: qa.target_id || nodeId,
-    onDelta: (delta, ev) => {
-      b.streamText += delta || '';
-      if (ev.engine) b.streamEngine = ev.engine;
-      if (ev.offline) b.streamOffline = true;
-      scheduleStreamUpdate('answer-stream-preview', () => renderMarkdown(b.streamText, { courseId: state.activeCourseId }));
-    },
-    onReset: () => {
-      b.streamText = '';
-      scheduleStreamUpdate('answer-stream-preview', () => `<span class="muted">${esc(t('thinking'))}</span>`);
-    },
-    onDone: (ev) => {
-      b.streaming = false;
-      b.followQAId = null;
-      b.followQuestion = '';
-      b.streamText = '';
-      b.error = '';
-      if (ev.quick_asks) state.quickAsks = ev.quick_asks;
-      const saved = ev.quick_ask;
-      refreshLectureContent();
-      refreshRightPanel();
-      if (saved) {
-        const siblings = (state.quickAsks || []).filter(q =>
-          (q.quote_text || '') === (saved.quote_text || '') &&
-          (Number(q.occurrence) || 1) === (Number(saved.occurrence) || 1) &&
-          (q.target_id || '') === (saved.target_id || '') &&
-          (q.target_type || 'lesson') === (saved.target_type || 'lesson')
-        );
-        const ids = siblings.length ? siblings.map(q => q.id) : [saved.id];
-        const mark = findMarkForQA(saved.id);
-        if (mark) {
-          state.answerBubble = {
-            ids, anchor: anchorRect(mark), followQAId: null, followQuestion: '',
-            streaming: false, streamText: '', streamEngine: '', streamOffline: false, error: '',
-          };
-        } else {
-          state.answerBubble = null;
-        }
-      } else {
-        state.answerBubble = null;
-      }
-      renderAnswerBubble();
-      toast(t('quickAskSaved'));
-    },
-    onError: (msg) => {
-      b.streaming = false;
-      b.error = msg;
-      renderAnswerBubble();
-    },
+    targetType: qa.target_type || 'lesson',
+    targetId: qa.target_id || state.activeNodeId,
   });
 }
 
@@ -2552,12 +2536,7 @@ function locateQuickAsk(qaId) {
     return;
   }
   mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  state.answerBubble = {
-    ids: [qaId],
-    anchor: anchorRect(mark),
-    followQAId: null, followQuestion: '',
-    streaming: false, streamText: '', streamEngine: '', streamOffline: false, error: '',
-  };
+  state.answerBubble = { ids: [qaId], anchor: anchorRect(mark) };
   renderAnswerBubble();
 }
 
@@ -2567,14 +2546,19 @@ async function sendPanelAsk() {
   const question = String((input && input.value) || (state.panelAsk && state.panelAsk.question) || '').trim();
   if (!question) return;
   const nodeId = state.activeNodeId;
+  const pq = state.panelQuote;
+  state.panelQuote = null;
   state.panelAsk = { question, streaming: true, answer: '', engine: '', offline: false, error: '' };
   refreshRightPanel();
   await runQuickAsk({
     nodeId,
     question,
-    quote_text: '',
-    target_type: 'lesson',
-    target_id: nodeId,
+    quote_text: pq ? pq.quote || '' : '',
+    prefix_text: pq ? pq.prefix || '' : '',
+    suffix_text: pq ? pq.suffix || '' : '',
+    occurrence: pq ? pq.occurrence || 1 : 1,
+    target_type: pq ? pq.targetType || 'lesson' : 'lesson',
+    target_id: pq ? pq.targetId || nodeId : nodeId,
     onDelta: (delta, ev) => {
       if (!state.panelAsk) return;
       state.panelAsk.answer += delta || '';
@@ -3122,35 +3106,26 @@ async function handleAction(action, el, e) {
       break;
     case 'sel-ask': {
       if (!state.selectionBubble) return;
-      state.selectionBubble.expanded = true;
-      renderSelectionBubble();
-      const inp = document.getElementById('sel-ask-input');
-      if (inp) inp.focus();
+      openQuickAskSideChat(state.selectionBubble);
       break;
     }
-    case 'sel-send': await sendSelectionQuickAsk(); break;
     case 'sel-fork': forkFromSelection(); break;
     case 'sel-copy':
       if (state.selectionBubble) copyText(state.selectionBubble.quote);
       break;
     case 'sel-close': closeSelectionBubble(); break;
     case 'ans-close': closeAnswerBubble(); break;
-    case 'ans-follow': {
-      if (!state.answerBubble) return;
-      state.answerBubble.followQAId = el.dataset.qaId;
-      state.answerBubble.followQuestion = '';
-      state.answerBubble.error = '';
-      renderAnswerBubble();
-      const inp = document.getElementById('ans-follow-input');
-      if (inp) inp.focus();
-      break;
-    }
-    case 'ans-follow-send': await sendAnswerFollowUp(); break;
+    case 'ans-follow': continueAskFromQA(el.dataset.qaId); break;
     case 'ans-fork': forkFromQA(el.dataset.qaId); break;
     case 'ans-delete': await deleteQuickAsk(el.dataset.qaId); break;
     case 'qa-to-fork': forkFromQA(el.dataset.qaId); break;
     case 'delete-qa': await deleteQuickAsk(el.dataset.qaId); break;
     case 'locate-qa': locateQuickAsk(el.dataset.qaId); break;
+    case 'panel-quote-clear':
+      state.panelQuote = null;
+      refreshRightPanel();
+      focusPanelAskInput();
+      break;
     case 'panel-ask-send': await sendPanelAsk(); break;
     case 'quiz-generate': await generateExercises('generate'); break;
     case 'quiz-extract': await generateExercises('extract'); break;
@@ -3282,14 +3257,6 @@ function bindEvents() {
       return;
     }
     if (tgt.id === 'fork-input') { state.forkDraft = tgt.value; return; }
-    if (tgt.id === 'sel-ask-input') {
-      if (state.selectionBubble) state.selectionBubble.question = tgt.value;
-      return;
-    }
-    if (tgt.id === 'ans-follow-input') {
-      if (state.answerBubble) state.answerBubble.followQuestion = tgt.value;
-      return;
-    }
     if (tgt.id === 'quiz-focus') { state.quizForm.focus = tgt.value; return; }
     if (tgt.dataset && tgt.dataset.exerciseAnswer) {
       state.answers[tgt.dataset.exerciseAnswer] = tgt.value;
@@ -3327,16 +3294,6 @@ function bindEvents() {
       return;
     }
     if (!tgt || !tgt.id) return;
-    if (tgt.id === 'sel-ask-input' && e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendSelectionQuickAsk();
-      return;
-    }
-    if (tgt.id === 'ans-follow-input' && e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendAnswerFollowUp();
-      return;
-    }
     if (tgt.id === 'panel-ask-input' && e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendPanelAsk();
@@ -3359,10 +3316,7 @@ function bindEvents() {
       if (!sel || sel.isCollapsed) return;
       const info = captureSelection();
       if (!info) return;
-      state.selectionBubble = Object.assign({}, info, {
-        expanded: false, question: '', streaming: false, answer: '',
-        engine: '', offline: false, done: false, error: '', saved: null,
-      });
+      state.selectionBubble = info;
       renderSelectionBubble();
     }, 0);
   });

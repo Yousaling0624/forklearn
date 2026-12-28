@@ -16,9 +16,6 @@ const (
 	bubbleAnchorOffset  float32 = 10
 	selectionPillWidth  float32 = 300
 	selectionPillHeight float32 = 44
-	selectionAskWidth   float32 = 392
-	selectionAskHeight  float32 = 168
-	selectionStreamH    float32 = 260
 	answerBubbleWidth   float32 = 404
 	answerBubbleHeight  float32 = 440
 )
@@ -30,15 +27,6 @@ var (
 		s.Gap(6),
 		s.Align(s.Center),
 		s.Radius(10),
-		s.Background(macElevatedBg),
-		s.BorderWidth(1),
-		s.BorderColor(macSeparator),
-		s.Shadow(hoverCardShadow),
-	)
-	selectionAskCardStyle = s.Of(
-		s.Padding(12),
-		s.Gap(8),
-		s.Radius(12),
 		s.Background(macElevatedBg),
 		s.BorderWidth(1),
 		s.BorderColor(macSeparator),
@@ -174,61 +162,9 @@ func (a *App) bubblePositionStyle(anchorX, anchorY func() float32, bubbleW, bubb
 	})
 }
 
-// OpenSelectionBubbleAsk expands the selection bubble into its inline ask
-// composer without opening the right-hand panel.
-func (a *App) OpenSelectionBubbleAsk() {
-	if strings.TrimSpace(a.SelectedQuote.Peek()) == "" {
-		return
-	}
-	if a.SelectionBubbleStreaming.Peek() {
-		a.CancelQuickAskStream()
-	}
-	if a.SelectionBubbleDraft.Peek() != "" {
-		a.SelectionBubbleDraft.Set("")
-	}
-	a.SelectionBubbleAsk.Set(true)
-	a.StatusMessage.Set(i18n.T("输入问题，Enter 发送"))
-}
-
-// CloseSelectionBubble cancels any inline stream and clears the selection.
+// CloseSelectionBubble clears the selection and hides the floating selection pill.
 func (a *App) CloseSelectionBubble() {
-	if a.SelectionBubbleStreaming.Peek() {
-		a.CancelQuickAskStream()
-	}
 	a.ClearSelection()
-}
-
-// SubmitBubbleQuickAsk submits the question typed in the inline selection
-// bubble and streams the answer live inside that bubble.
-func (a *App) SubmitBubbleQuickAsk() {
-	question := strings.TrimSpace(a.SelectionBubbleDraft.Peek())
-	if question == "" {
-		return
-	}
-	nodeID := strings.TrimSpace(a.ActiveNodeID.Peek())
-	if nodeID == "" {
-		a.ErrorMessage.Set(i18n.T("请先选择一个学习节点"))
-		return
-	}
-	anchor := QuoteAnchor{
-		QuoteText:  strings.TrimSpace(a.SelectedQuote.Peek()),
-		PrefixText: a.SelectedPrefix.Peek(),
-		SuffixText: a.SelectedSuffix.Peek(),
-		Occurrence: a.SelectedOccurrence.Peek(),
-	}
-	if anchor.QuoteText == "" {
-		return
-	}
-	targetType := a.SelectedTargetType.Peek()
-	if targetType != "message" {
-		targetType = "lesson"
-	}
-	targetID := strings.TrimSpace(a.SelectedTargetID.Peek())
-	if targetID == "" {
-		targetID = nodeID
-	}
-	a.SelectionBubbleDraft.Set("")
-	a.submitQuickAskForNode(nodeID, question, anchor, targetType, targetID, false, true)
 }
 
 // OpenAnswerBubble opens the answer bubble for the QuickAsk with id near the
@@ -274,8 +210,8 @@ func (a *App) CloseAnswerBubble() {
 	}
 }
 
-// ContinueAskFromAnswerBubble switches the answer bubble into the inline ask
-// composer pre-attached to the same quote/anchor.
+// ContinueAskFromAnswerBubble closes the read-only answer bubble, attaches the
+// same quote, and hands off to the right-hand SideChat composer.
 func (a *App) ContinueAskFromAnswerBubble() {
 	id := strings.TrimSpace(a.AnswerBubbleQAID.Peek())
 	primary, _, ok := answerBubbleQAs(a.QuickAsks.Peek(), id)
@@ -301,10 +237,7 @@ func (a *App) ContinueAskFromAnswerBubble() {
 	y := a.AnswerAnchorY.Peek()
 	a.CloseAnswerBubble()
 	a.applySelectionAt(targetType, targetID, anchor, x, y)
-	a.SelectionBubbleStreaming.Set(false)
-	a.SelectionBubbleDraft.Set("")
-	a.SelectionBubbleAsk.Set(true)
-	a.StatusMessage.Set(i18n.T("输入问题，Enter 发送"))
+	a.StartQuickAskFromSelection()
 }
 
 func quickAskOccurrence(qa model.QuickAsk) int {
@@ -354,14 +287,16 @@ func answerBubbleQAs(qas []model.QuickAsk, qaID string) (model.QuickAsk, []model
 	return primary, group, true
 }
 
-// renderSelectionOverlay mounts the floating selection bubble and the
+// renderSelectionOverlay mounts the compact selection action pill and the
 // clickable QuickAsk answer bubble as window overlays.
 func (a *App) renderSelectionOverlay() {
 	ui.Show(func() bool {
-		return a.ViewMode.Get() == ViewModeStudy && strings.TrimSpace(a.SelectedQuote.Get()) != ""
+		return a.ViewMode.Get() == ViewModeStudy &&
+			a.SelectionPillOpen.Get() &&
+			strings.TrimSpace(a.SelectedQuote.Get()) != ""
 	}, func() {
 		ui.Overlay(func() {
-			a.renderSelectionBubble()
+			a.renderSelectionPill()
 		})
 	})
 	ui.Show(func() bool {
@@ -370,27 +305,6 @@ func (a *App) renderSelectionOverlay() {
 		ui.Overlay(func() {
 			a.renderAnswerBubble()
 		})
-	})
-}
-
-func (a *App) renderSelectionBubble() {
-	ui.DynamicOn(func() string {
-		if !a.SelectionBubbleAsk.Get() {
-			return "pill"
-		}
-		if a.SelectionBubbleStreaming.Get() {
-			return "stream"
-		}
-		return "ask"
-	}, func(mode string) {
-		switch mode {
-		case "pill":
-			a.renderSelectionPill()
-		case "stream":
-			a.renderSelectionStreamCard()
-		default:
-			a.renderSelectionAskCard()
-		}
 	})
 }
 
@@ -407,7 +321,7 @@ func (a *App) renderSelectionPill() {
 		OverlayShortcut(0, ui.KeyEscape, func() { a.ClearSelection() }).
 		Children(func() {
 			ui.Button(i18n.T("快速提问")).Style(bubblePrimaryBtnStyle).OnClick(func() {
-				a.OpenSelectionBubbleAsk()
+				a.StartQuickAskFromSelection()
 			})
 			ui.Button(i18n.T("转为分支")).Style(bubbleSmallBtnStyle).OnClick(func() {
 				a.StartForkFromSelection()
@@ -420,97 +334,6 @@ func (a *App) renderSelectionPill() {
 				a.ClearSelection()
 			})
 		})
-}
-
-func (a *App) renderSelectionAskCard() {
-	ui.Column().Style(
-		selectionAskCardStyle,
-		s.Width(selectionAskWidth),
-		a.bubblePositionStyle(
-			func() float32 { return a.SelectionAnchorX.Get() },
-			func() float32 { return a.SelectionAnchorY.Get() },
-			selectionAskWidth, selectionAskHeight,
-		),
-	).
-		OnPressOutside(func() { a.CloseSelectionBubble() }).
-		OverlayShortcut(0, ui.KeyEscape, func() { a.CloseSelectionBubble() }).
-		Children(func() {
-			a.renderSelectionQuoteHeader()
-			ui.TextInput(a.SelectionBubbleDraft).
-				Placeholder(i18n.T("输入你的问题，Enter 发送…")).
-				OnSubmit(func() {
-					if !a.SelectionBubbleStreaming.Peek() {
-						a.SubmitBubbleQuickAsk()
-					}
-				}).
-				Style(s.Width(s.Fill)).
-				AutoFocus()
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Button(i18n.T("提问")).Style(bubblePrimaryBtnStyle).
-					Disabled(func() bool {
-						return strings.TrimSpace(a.SelectionBubbleDraft.Get()) == ""
-					}).
-					OnClick(func() {
-						a.SubmitBubbleQuickAsk()
-					})
-				ui.Button(i18n.T("转为分支")).Style(bubbleSmallBtnStyle).OnClick(func() {
-					a.StartForkFromSelection()
-				})
-			})
-		})
-}
-
-func (a *App) renderSelectionStreamCard() {
-	ui.Column().Style(
-		selectionAskCardStyle,
-		s.Width(selectionAskWidth),
-		a.bubblePositionStyle(
-			func() float32 { return a.SelectionAnchorX.Get() },
-			func() float32 { return a.SelectionAnchorY.Get() },
-			selectionAskWidth, selectionStreamH,
-		),
-	).
-		OnPressOutside(func() { a.CloseSelectionBubble() }).
-		OverlayShortcut(0, ui.KeyEscape, func() { a.CloseSelectionBubble() }).
-		Children(func() {
-			a.renderSelectionQuoteHeader()
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(func() string {
-					if eng := a.QuickAskStreamEngine.Get(); eng != "" {
-						return i18n.Tf("快速提问 · %s", eng)
-					}
-					return i18n.T("快速提问 · 正在回答…")
-				}).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(macTextSecondary), s.Grow(1))
-				ui.Button(i18n.T("停止")).Style(dangerCompactBtnStyle).OnClick(func() {
-					a.CancelQuickAskStream()
-				})
-			})
-			ui.Text(func() string {
-				return i18n.Tf("问：%s", a.QuickAskStreamQuestion.Get())
-			}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(macTextPrimary))
-			streamText := func() string {
-				if txt := a.QuickAskStreamPreview.Get(); txt != "" {
-					return txt
-				}
-				return i18n.T("_正在生成解答…_")
-			}
-			markdown.Stream(streamText, a.QuickAskStreamDone.Get, &a.mdOpts)
-		})
-}
-
-func (a *App) renderSelectionQuoteHeader() {
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.Text(func() string {
-			q := truncateRunes(a.SelectedQuote.Get(), 60)
-			if occ := a.SelectedOccurrence.Get(); occ > 1 {
-				return "「" + q + "」 #" + itoa(occ)
-			}
-			return "「" + q + "」"
-		}).Style(s.FontSize(11), s.TextColor(macTextSecondary), s.LineHeight(1.4), s.MaxLines(2), s.Grow(1))
-		ui.Button("×").Style(bubbleIconBtnStyle).OnClick(func() {
-			a.CloseSelectionBubble()
-		})
-	})
 }
 
 func (a *App) renderAnswerBubble() {

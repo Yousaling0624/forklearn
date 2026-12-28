@@ -27,7 +27,7 @@ func buildSampleTree() []model.Node {
 	}
 }
 
-func TestComputeLayoutOddEvenQuadrantsAndNoOverlap(t *testing.T) {
+func TestComputeLayoutVerticalSpineAlternatingBranchesNoOverlap(t *testing.T) {
 	nodes := buildSampleTree()
 	exCounts := map[string]int{
 		"ch1-s1":     2,
@@ -47,39 +47,107 @@ func TestComputeLayoutOddEvenQuadrantsAndNoOverlap(t *testing.T) {
 		t.Fatalf("expected %d visible nodes, got %d", len(nodes), len(layout.Nodes))
 	}
 
-	// Odd chapters (1, 3) must lie strictly in the negative Y quadrant (upper wing).
+	// Root card sits centered at the top (center X = 0, top Y = 0).
+	rootBox := layout.ByID["root"]
+	if cx, _ := rootBox.Center(); cx < -0.01 || cx > 0.01 {
+		t.Fatalf("expected root centered at X=0, got centerX=%.2f", cx)
+	}
+	if rootBox.Y != 0 {
+		t.Fatalf("expected root top Y=0, got %.2f", rootBox.Y)
+	}
+
+	// Odd chapters (1, 3) and their descendants branch to the RIGHT of the spine.
 	for _, id := range []string{"ch1", "ch1-s1", "ch1-s2", "ch3", "ch3-s1"} {
 		box, ok := layout.ByID[id]
 		if !ok {
-			t.Fatalf("missing odd-wing node %q", id)
+			t.Fatalf("missing right-wing node %q", id)
 		}
-		_, cy := box.Center()
-		if box.Wing != -1 || cy >= 0 || box.Y+box.H > 0 {
-			t.Fatalf("expected odd-wing node %q in Y<0 quadrant, got wing=%d rect=%+v", id, box.Wing, box.Rect())
+		if box.Wing != 1 || box.X <= 0 {
+			t.Fatalf("expected right-wing node %q with Wing=1 and X>0, got wing=%d rect=%+v", id, box.Wing, box.Rect())
 		}
 	}
 
-	// Even chapters (2, 4) and their nested forks must lie strictly in the positive Y quadrant (lower wing).
+	// Even chapters (2, 4) and their nested forks branch to the LEFT of the spine.
 	for _, id := range []string{"ch2", "ch2-s1", "ch2-s2", "ch4", "ch4-s1", "fork1", "fork1-sub1", "fork1-sub2", "fork-sib"} {
 		box, ok := layout.ByID[id]
 		if !ok {
-			t.Fatalf("missing even-wing node %q", id)
+			t.Fatalf("missing left-wing node %q", id)
 		}
-		_, cy := box.Center()
-		if box.Wing != 1 || cy <= 0 || box.Y < 0 {
-			t.Fatalf("expected even-wing node %q in Y>0 quadrant, got wing=%d rect=%+v", id, box.Wing, box.Rect())
+		if box.Wing != -1 || box.X >= 0 {
+			t.Fatalf("expected left-wing node %q with Wing=-1 and X<0, got wing=%d rect=%+v", id, box.Wing, box.Rect())
 		}
 	}
 
-	// Verify monotonic depth progression in both wings.
-	if !(layout.ByID["ch1-s1"].Y < layout.ByID["ch1"].Y) {
-		t.Fatalf("upper wing section should sit above chapter: sec=%v ch=%v", layout.ByID["ch1-s1"].Y, layout.ByID["ch1"].Y)
+	// Chapters progress monotonically downward along the vertical spine.
+	if !(layout.ByID["ch1"].Y < layout.ByID["ch2"].Y &&
+		layout.ByID["ch2"].Y < layout.ByID["ch3"].Y &&
+		layout.ByID["ch3"].Y < layout.ByID["ch4"].Y) {
+		t.Fatalf("chapters should progress monotonically downward: ch1=%.1f ch2=%.1f ch3=%.1f ch4=%.1f",
+			layout.ByID["ch1"].Y, layout.ByID["ch2"].Y, layout.ByID["ch3"].Y, layout.ByID["ch4"].Y)
 	}
-	if !(layout.ByID["ch2-s1"].Y > layout.ByID["ch2"].Y &&
-		layout.ByID["fork1"].Y > layout.ByID["ch2-s1"].Y &&
-		layout.ByID["fork1-sub1"].Y > layout.ByID["fork1"].Y &&
-		layout.ByID["fork1-sub2"].Y > layout.ByID["fork1-sub1"].Y) {
-		t.Fatalf("lower wing depth should expand downward monotonically")
+
+	// Children (sections and nested forks) sit strictly below their parent and
+	// grow outward on the same wing side.
+	byParent := make(map[string][]NodeBox)
+	for _, box := range layout.Nodes {
+		if box.Node.ID == "root" || box.Node.ParentID == "" {
+			continue
+		}
+		byParent[box.Node.ParentID] = append(byParent[box.Node.ParentID], box)
+	}
+	for pid, kids := range byParent {
+		parent := layout.ByID[pid]
+		for _, child := range kids {
+			if child.Y < parent.Y+parent.H {
+				t.Fatalf("child %s (Y=%.1f) must sit below parent %s bottom %.1f",
+					child.Node.ID, child.Y, parent.Node.ID, parent.Y+parent.H)
+			}
+			if parent.Wing == 0 {
+				continue
+			}
+			if child.Wing != parent.Wing {
+				t.Fatalf("child %s wing=%d differs from parent %s wing=%d", child.Node.ID, child.Wing, parent.Node.ID, parent.Wing)
+			}
+			if parent.Wing > 0 && child.X <= parent.X {
+				t.Fatalf("right-wing child %s X=%.1f should grow outward beyond parent %s X=%.1f", child.Node.ID, child.X, parent.Node.ID, parent.X)
+			}
+			if parent.Wing < 0 && child.X+child.W >= parent.X+parent.W {
+				t.Fatalf("left-wing child %s right=%.1f should grow outward past parent %s right=%.1f",
+					child.Node.ID, child.X+child.W, parent.Node.ID, parent.X+parent.W)
+			}
+		}
+	}
+
+	// Verify the continuous vertical trunk spine and active highlight.
+	trunk := layout.Trunk
+	if trunk.X != 0 || trunk.TopY != rootBox.Y+rootBox.H {
+		t.Fatalf("unexpected trunk top: %+v", trunk)
+	}
+	if !(trunk.BottomY > trunk.TopY) {
+		t.Fatalf("trunk should extend downward from root, got %+v", trunk)
+	}
+	var activeChapterEdge Edge
+	foundActiveEdge := false
+	for _, e := range layout.Edges {
+		if e.FromID == "root" {
+			if e.FromX != 0 {
+				t.Fatalf("chapter edge %s->%s must leave the spine at X=0, got %.1f", e.FromID, e.ToID, e.FromX)
+			}
+			if e.ToID == "ch2" {
+				activeChapterEdge = e
+				foundActiveEdge = true
+			}
+		}
+	}
+	if !foundActiveEdge {
+		t.Fatal("missing root->ch2 spine edge")
+	}
+	if trunk.ActiveToY <= trunk.TopY || trunk.ActiveToY != activeChapterEdge.FromY {
+		t.Fatalf("expected trunk active highlight to reach active chapter ch2 branch point %.1f, got %.1f (top %.1f)",
+			activeChapterEdge.FromY, trunk.ActiveToY, trunk.TopY)
+	}
+	if !(trunk.BottomY > activeChapterEdge.FromY) {
+		t.Fatalf("trunk bottom %.1f should extend past last chapter branch point", trunk.BottomY)
 	}
 
 	// Verify zero overlap between any pair of cards.
@@ -116,6 +184,46 @@ func TestComputeLayoutOddEvenQuadrantsAndNoOverlap(t *testing.T) {
 	}
 	if got := layout.ByID["root"].ExerciseCount; got != 6 {
 		t.Fatalf("expected root subtree ExerciseCount=6, got %d", got)
+	}
+}
+
+func TestComputeLayoutDefaultCollapsedChaptersNoOverlap(t *testing.T) {
+	nodes := buildSampleTree()
+	collapsed := DefaultCollapsedChapters(nodes)
+	layout := ComputeLayout(nodes, LayoutOptions{
+		ActiveNodeID: "root",
+		Collapsed:    collapsed,
+	})
+	// Root + 4 collapsed chapters are visible; all children hidden.
+	if len(layout.Nodes) != 5 {
+		t.Fatalf("expected 5 visible nodes with default collapsed chapters, got %d", len(layout.Nodes))
+	}
+	for _, id := range []string{"ch1", "ch2", "ch3", "ch4"} {
+		box := layout.ByID[id]
+		if !box.Collapsed || !box.HasChildren {
+			t.Fatalf("expected %s collapsed with children, got %+v", id, box)
+		}
+	}
+	// Chapters still alternate right/left and stack downward with no overlap.
+	if !(layout.ByID["ch1"].Wing == 1 && layout.ByID["ch2"].Wing == -1 &&
+		layout.ByID["ch3"].Wing == 1 && layout.ByID["ch4"].Wing == -1) {
+		t.Fatalf("unexpected alternating chapter wings")
+	}
+	if !(layout.ByID["ch1"].Y < layout.ByID["ch2"].Y &&
+		layout.ByID["ch2"].Y < layout.ByID["ch3"].Y &&
+		layout.ByID["ch3"].Y < layout.ByID["ch4"].Y) {
+		t.Fatalf("collapsed chapters should progress downward monotonically")
+	}
+	for i := 0; i < len(layout.Nodes); i++ {
+		for j := i + 1; j < len(layout.Nodes); j++ {
+			if rectsOverlap(layout.Nodes[i].Rect(), layout.Nodes[j].Rect()) {
+				t.Fatalf("collapsed cards overlap: %s vs %s", layout.Nodes[i].Node.ID, layout.Nodes[j].Node.ID)
+			}
+		}
+	}
+	// No active chapter branch is on the root path: trunk highlight stays at its top.
+	if layout.Trunk.ActiveToY != layout.Trunk.TopY {
+		t.Fatalf("expected no trunk accent for root active node, got activeTo=%.1f top=%.1f", layout.Trunk.ActiveToY, layout.Trunk.TopY)
 	}
 }
 

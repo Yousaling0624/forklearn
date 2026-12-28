@@ -67,7 +67,7 @@ func TestTreeCanvasPanZoomCollapseAndCenter(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	if !tt.HasText("奇数章排在上方、偶数章排在下方 · 拖拽平移 · 滚轮缩放") {
+	if !tt.HasText("主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放") {
 		t.Fatalf("expected GPU tree canvas control bar text, got %q", tt.Texts())
 	}
 

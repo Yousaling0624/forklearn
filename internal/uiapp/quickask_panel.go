@@ -69,9 +69,6 @@ func (a *App) applySelectionAt(targetType, targetID string, anchor QuoteAnchor, 
 	if occ <= 0 {
 		occ = 1
 	}
-	if a.SelectionBubbleStreaming.Peek() {
-		a.CancelQuickAskStream()
-	}
 	a.SelectedTargetType.Set(targetType)
 	a.SelectedTargetID.Set(targetID)
 	a.SelectedQuote.Set(q)
@@ -80,12 +77,7 @@ func (a *App) applySelectionAt(targetType, targetID string, anchor QuoteAnchor, 
 	a.SelectedOccurrence.Set(occ)
 	a.SelectionAnchorX.Set(x)
 	a.SelectionAnchorY.Set(y)
-	if a.SelectionBubbleAsk.Peek() {
-		a.SelectionBubbleAsk.Set(false)
-	}
-	if a.SelectionBubbleDraft.Peek() != "" {
-		a.SelectionBubbleDraft.Set("")
-	}
+	a.SelectionPillOpen.Set(true)
 }
 
 // ClearSelection clears the current text selection state and hides the floating bubble.
@@ -102,18 +94,28 @@ func (a *App) ClearSelection() {
 	if a.SelectedOccurrence.Peek() != 1 {
 		a.SelectedOccurrence.Set(1)
 	}
-	if a.SelectionBubbleAsk.Peek() {
-		a.SelectionBubbleAsk.Set(false)
-	}
-	if a.SelectionBubbleDraft.Peek() != "" {
-		a.SelectionBubbleDraft.Set("")
+	if a.SelectionPillOpen.Peek() {
+		a.SelectionPillOpen.Set(false)
 	}
 }
 
-// StartQuickAskFromSelection opens the right-hand QuickAsk panel with the selected quote attached.
+// RequestQuickAskInputFocus asks the right-hand SideChat composer to focus its input.
+func (a *App) RequestQuickAskInputFocus() {
+	a.QuickAskInputFocusSeq.Set(a.QuickAskInputFocusSeq.Peek() + 1)
+}
+
+// StartQuickAskFromSelection dismisses the floating selection pill while keeping the
+// selected quote attached, opens the right-hand SideChat panel, and focuses its input.
 func (a *App) StartQuickAskFromSelection() {
+	if strings.TrimSpace(a.SelectedQuote.Peek()) == "" {
+		return
+	}
+	if a.SelectionPillOpen.Peek() {
+		a.SelectionPillOpen.Set(false)
+	}
 	a.RightPanelTab.Set(RightTabQuickAsk)
 	a.RightPanelOpen.Set(true)
+	a.RequestQuickAskInputFocus()
 	a.StatusMessage.Set(i18n.T("已选中引用片段，可在右侧输入问题并点击「快速提问」"))
 }
 
@@ -134,8 +136,6 @@ func (a *App) StartForkFromSelection() {
 
 // CancelQuickAskStream cancels any in-flight QuickAsk streaming request and resets transient preview signals.
 func (a *App) CancelQuickAskStream() {
-	wasBubbleStream := a.SelectionBubbleStreaming.Peek()
-	bubbleQuestion := a.QuickAskStreamQuestion.Peek()
 	a.quickAskStreamSeq.Add(1)
 	a.quickAskStreamCancelMu.Lock()
 	cancel := a.quickAskStreamCancel
@@ -161,14 +161,6 @@ func (a *App) CancelQuickAskStream() {
 	}
 	if a.QuickAskStreamEngine.Peek() != "" {
 		a.QuickAskStreamEngine.Set("")
-	}
-	if wasBubbleStream {
-		if a.SelectionBubbleStreaming.Peek() {
-			a.SelectionBubbleStreaming.Set(false)
-		}
-		if bubbleQuestion != "" && a.SelectionBubbleDraft.Peek() == "" {
-			a.SelectionBubbleDraft.Set(bubbleQuestion)
-		}
 	}
 }
 
@@ -259,10 +251,10 @@ func (a *App) SubmitRightPanelFork() {
 // SubmitQuickAskForNode streams a lightweight QuickAsk answer via the active AI engine (with offline fallback)
 // and persists the completed annotation to SQLite quick_asks.
 func (a *App) SubmitQuickAskForNode(nodeID, question string, anchor QuoteAnchor, targetType, targetID string) {
-	a.submitQuickAskForNode(nodeID, question, anchor, targetType, targetID, true, false)
+	a.submitQuickAskForNode(nodeID, question, anchor, targetType, targetID, true)
 }
 
-func (a *App) submitQuickAskForNode(nodeID, question string, anchor QuoteAnchor, targetType, targetID string, openRightPanel, fromBubble bool) {
+func (a *App) submitQuickAskForNode(nodeID, question string, anchor QuoteAnchor, targetType, targetID string, openRightPanel bool) {
 	nodeID = strings.TrimSpace(nodeID)
 	question = strings.TrimSpace(question)
 	if nodeID == "" || question == "" {
@@ -306,12 +298,6 @@ func (a *App) submitQuickAskForNode(nodeID, question string, anchor QuoteAnchor,
 	a.QuickAskStreamQuote.Set(anchor.QuoteText)
 	a.QuickAskStreamEngine.Set("")
 	a.ErrorMessage.Set("")
-	if fromBubble {
-		a.SelectionBubbleAsk.Set(true)
-		a.SelectionBubbleStreaming.Set(true)
-	}
-	bubbleAnchorX := a.SelectionAnchorX.Peek()
-	bubbleAnchorY := a.SelectionAnchorY.Peek()
 
 	go func() {
 		defer func() {
@@ -426,39 +412,14 @@ func (a *App) submitQuickAskForNode(nodeID, question string, anchor QuoteAnchor,
 			a.QuickAskStreamPreview.Set("")
 			a.QuickAskStreamQuestion.Set("")
 			a.QuickAskStreamQuote.Set("")
-			if fromBubble {
-				if a.SelectionBubbleStreaming.Peek() {
-					a.SelectionBubbleStreaming.Set(false)
-				}
-			}
 			if saveErr != nil {
 				a.ErrorMessage.Set(i18n.Tf("保存提问批注失败：%s", saveErr.Error()))
-				if fromBubble {
-					if a.SelectionBubbleAsk.Peek() {
-						a.SelectionBubbleAsk.Set(false)
-					}
-					if a.SelectionBubbleDraft.Peek() == "" {
-						a.SelectionBubbleDraft.Set(question)
-					}
-				}
 				return
 			}
 			if a.ActiveNodeID.Peek() == nodeID && listErr == nil {
 				a.QuickAsks.Set(items)
 			}
 			_ = saved
-			if fromBubble {
-				if a.SelectionBubbleAsk.Peek() {
-					a.SelectionBubbleAsk.Set(false)
-				}
-				if a.SelectionBubbleDraft.Peek() != "" {
-					a.SelectionBubbleDraft.Set("")
-				}
-				a.ClearSelection()
-				if saved.ID != "" {
-					a.openAnswerBubbleAt(saved.ID, bubbleAnchorX, bubbleAnchorY)
-				}
-			}
 			a.StatusMessage.Set(i18n.T("已保存提问批注"))
 		})
 	}()
@@ -795,7 +756,8 @@ func (a *App) renderRightQuickAskTab() {
 							a.SubmitQuickAsk()
 						}
 					}).
-					Style(s.Width(s.Fill))
+					Style(s.Width(s.Fill)).
+					Ref(&a.quickAskInputElement)
 			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -818,6 +780,16 @@ func (a *App) renderRightQuickAskTab() {
 						a.SubmitRightPanelFork()
 					})
 			})
+		})
+
+		ui.Watch(a.QuickAskInputFocusSeq.Get, func(seq, _ int) {
+			if seq <= a.quickAskFocusHandled {
+				return
+			}
+			a.quickAskFocusHandled = seq
+			if a.quickAskInputElement.Valid() {
+				a.quickAskInputElement.Focus()
+			}
 		})
 	})
 }

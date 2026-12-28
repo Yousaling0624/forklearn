@@ -123,7 +123,7 @@ func (a *App) initMarkdownOptions() {
 				m.Separator()
 				m.Item(i18n.T("快速提问")).OnClick(func() {
 					a.captureQuickSelection("lesson", a.ActiveNodeID.Peek(), sel)
-					a.OpenSelectionBubbleAsk()
+					a.StartQuickAskFromSelection()
 				})
 				m.Item(i18n.T("转为分支")).OnClick(func() {
 					a.captureQuickSelection("lesson", a.ActiveNodeID.Peek(), sel)
@@ -206,7 +206,7 @@ func (a *App) renderSelectableMarkdown(
 		m.Separator()
 		m.Item(i18n.T("快速提问")).OnClick(func() {
 			a.ApplySelection(targetType, targetIDFn(), anchor)
-			a.OpenSelectionBubbleAsk()
+			a.StartQuickAskFromSelection()
 		})
 		m.Item(i18n.T("转为分支")).OnClick(func() {
 			a.ApplySelection(targetType, targetIDFn(), anchor)

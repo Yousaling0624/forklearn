@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestSelectionBubbleInlineAskStreamingAndClickableAnnotation(t *testing.T) {
+func TestSelectionPillHandsOffToSideChatAndAnswerBubbleReadOnly(t *testing.T) {
 	chunk1 := "【气泡流段1】缩放因子使点积方差保持稳定，"
 	chunk2 := "【气泡流段2】避免进入 Softmax 饱和区。"
 	release := make(chan struct{})
@@ -91,7 +91,7 @@ func TestSelectionBubbleInlineAskStreamingAndClickableAnnotation(t *testing.T) {
 	})
 	beforeQAs := len(app.QuickAsks.Peek())
 
-	// --- Part 1: Selection shows floating bubble anchored near the pointer ---
+	// --- Part 1: Selection shows ONLY the compact action pill, no floating input box ---
 	plain := uiapp.MarkdownToPlainText(node.ContentMD)
 	anchor := uiapp.ComputeQuoteAnchor(plain, "缩放因子", strings.Index(plain, "缩放因子"))
 	if anchor.Occurrence != 1 || anchor.QuoteText != "缩放因子" {
@@ -102,78 +102,95 @@ func TestSelectionBubbleInlineAskStreamingAndClickableAnnotation(t *testing.T) {
 	app.ApplySelection("lesson", "node-ch2-s1", anchor)
 	tt.Frame()
 
+	if !app.SelectionPillOpen.Peek() {
+		t.Fatal("expected compact selection pill open after selecting text")
+	}
 	if !tt.HasText("快速提问") || !tt.HasText("转为分支") || !tt.HasText("复制") {
 		t.Fatalf("expected floating selection pill actions, got %q", tt.Texts())
 	}
 	if r, ok := tt.Find("快速提问"); !ok {
-		t.Fatalf("expected 快速提问 button in selection bubble")
+		t.Fatalf("expected 快速提问 button in selection pill")
 	} else if r.Center().Y >= pointer.Y {
-		t.Fatalf("expected selection bubble above pointer %.1f, got button at %+v", pointer.Y, r)
+		t.Fatalf("expected selection pill above pointer %.1f, got button at %+v", pointer.Y, r)
+	}
+	// No inline composer / floating input over the article.
+	if tt.HasText("输入你的问题") || tt.HasExactText("提问") {
+		t.Fatalf("selection pill must not show a floating inline input, got %q", tt.Texts())
+	}
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleTextField {
+			t.Fatalf("expected no text input while selection pill is shown, got %+v", acc)
+		}
+	}
+	if app.RightPanelOpen.Peek() {
+		t.Fatal("selecting text must not open the right panel automatically")
 	}
 
-	// --- Part 2: Clicking 快速提问 expands inline composer without opening right panel ---
+	// --- Part 2: Clicking 快速提问 dismisses the pill and focuses the SideChat input ---
 	if err := tt.Click("快速提问"); err != nil {
-		t.Fatalf("click 快速提问 in bubble: %v (texts=%q)", err, tt.Texts())
+		t.Fatalf("click 快速提问 in selection pill: %v (texts=%q)", err, tt.Texts())
 	}
 	tt.Frame()
-	if app.RightPanelOpen.Peek() {
-		t.Fatal("inline bubble ask must not force the right panel open")
+
+	if app.SelectionPillOpen.Peek() {
+		t.Fatal("expected selection pill dismissed after clicking 快速提问")
 	}
-	if !app.SelectionBubbleAsk.Peek() {
-		t.Fatal("expected selection bubble inline ask mode")
+	if tt.HasExactText("复制") {
+		t.Fatalf("expected floating selection pill actions hidden after handoff, got %q", tt.Texts())
 	}
-	if !tt.HasText("提问") {
-		t.Fatalf("expected inline ask submit button, got %q", tt.Texts())
+	if !app.RightPanelOpen.Peek() || app.RightPanelTab.Peek() != uiapp.RightTabQuickAsk {
+		t.Fatalf("expected right SideChat QuickAsk tab open, open=%v tab=%d", app.RightPanelOpen.Peek(), app.RightPanelTab.Peek())
 	}
-	if app.SelectionBubbleDraft.Peek() != "" {
-		t.Fatalf("expected empty draft, got %q", app.SelectionBubbleDraft.Peek())
+	if app.SelectedQuote.Peek() != "缩放因子" ||
+		app.SelectedPrefix.Peek() != anchor.PrefixText ||
+		app.SelectedSuffix.Peek() != anchor.SuffixText ||
+		app.SelectedOccurrence.Peek() != 1 {
+		t.Fatalf("expected selected quote metadata kept attached, quote=%q prefix=%q suffix=%q occ=%d",
+			app.SelectedQuote.Peek(), app.SelectedPrefix.Peek(), app.SelectedSuffix.Peek(), app.SelectedOccurrence.Peek())
 	}
 
 	question := "为什么缩放因子能稳定训练？"
 	tt.Type(question)
 	tt.Frame()
-	if app.SelectionBubbleDraft.Peek() != question {
-		t.Fatalf("expected typed draft %q, got %q", question, app.SelectionBubbleDraft.Peek())
+	if app.QuickAskDraft.Peek() != question {
+		t.Fatalf("expected SideChat input focused and typed draft %q, got %q", question, app.QuickAskDraft.Peek())
 	}
 	tt.Key(0, ui.KeyEnter)
 
-	// --- Part 3: Answer streams live inside the bubble before SSE completes ---
-	waitUntil(t, tt, "bubble answer chunk 1 streamed live", func() bool {
-		return app.SelectionBubbleStreaming.Peek() &&
+	// --- Part 3: Answer streams live in the right-hand SideChat panel ---
+	waitUntil(t, tt, "SideChat answer chunk 1 streamed live", func() bool {
+		return app.QuickAskStreaming.Peek() &&
 			strings.Contains(app.QuickAskStreamPreview.Peek(), chunk1) &&
 			tt.HasText(chunk1)
 	})
-	if app.RightPanelOpen.Peek() {
-		t.Fatal("streaming in bubble must keep the right panel closed")
+	if !app.RightPanelOpen.Peek() {
+		t.Fatal("SideChat panel must stay open while streaming")
 	}
 	if !tt.HasText("停止") {
-		t.Fatalf("expected 停止 button while streaming in bubble, got %q", tt.Texts())
+		t.Fatalf("expected 停止 button while streaming, got %q", tt.Texts())
 	}
 
 	close(release)
-	waitUntil(t, tt, "bubble answer completed, persisted, and opened answer bubble", func() bool {
-		return !app.SelectionBubbleStreaming.Peek() &&
-			app.AnswerBubbleOpen.Peek() &&
+	waitUntil(t, tt, "SideChat answer completed and persisted", func() bool {
+		return !app.QuickAskStreaming.Peek() &&
+			!app.AnswerBubbleOpen.Peek() &&
 			len(app.QuickAsks.Peek()) == beforeQAs+1
 	})
 	tt.Frame()
 
-	if app.RightPanelOpen.Peek() {
-		t.Fatal("right panel must stay closed after bubble answer completes")
+	if app.AnswerBubbleOpen.Peek() {
+		t.Fatal("SideChat submission must not open a floating answer bubble")
 	}
 	if strings.TrimSpace(app.SelectedQuote.Peek()) != "" {
 		t.Fatalf("expected selection cleared after save, got %q", app.SelectedQuote.Peek())
 	}
-	if !tt.HasText("问：" + question) {
-		t.Fatalf("expected answer bubble to show saved question, got %q", tt.Texts())
-	}
 	if !tt.HasText(chunk1) || !tt.HasText(chunk2) {
-		t.Fatalf("expected answer bubble to show full streamed answer, got %q", tt.Texts())
+		t.Fatalf("expected SideChat saved card to show full streamed answer, got %q", tt.Texts())
 	}
 
 	savedList, err := st.ListQuickAsks(ctx, "node-ch2-s1")
 	if err != nil {
-		t.Fatalf("ListQuickAsks after bubble save: %v", err)
+		t.Fatalf("ListQuickAsks after SideChat save: %v", err)
 	}
 	var saved model.QuickAsk
 	foundSaved := false
@@ -184,7 +201,7 @@ func TestSelectionBubbleInlineAskStreamingAndClickableAnnotation(t *testing.T) {
 		}
 	}
 	if !foundSaved {
-		t.Fatalf("expected bubble QuickAsk persisted in SQLite, got %+v", savedList)
+		t.Fatalf("expected QuickAsk persisted in SQLite, got %+v", savedList)
 	}
 	if saved.QuoteText != "缩放因子" || saved.Occurrence != 1 {
 		t.Fatalf("unexpected saved quote anchor: %+v", saved)
@@ -201,16 +218,7 @@ func TestSelectionBubbleInlineAskStreamingAndClickableAnnotation(t *testing.T) {
 		t.Fatalf("stored ContentMD must not be modified with annotations: %q", storedNode.ContentMD)
 	}
 
-	// --- Part 4: × dismisses the answer bubble ---
-	if err := tt.Click("×"); err != nil {
-		t.Fatalf("click × on answer bubble: %v", err)
-	}
-	tt.Frame()
-	if app.AnswerBubbleOpen.Peek() {
-		t.Fatal("expected answer bubble dismissed by ×")
-	}
-
-	// --- Part 5: Asked text in rendered lesson is highlighted/clickable ---
+	// --- Part 4: Clicking highlighted lesson text opens the read-only Answer Bubble ---
 	if !tt.HasText("缩放因子") {
 		t.Fatalf("expected lesson text still rendered, got %q", tt.Texts())
 	}
@@ -221,11 +229,14 @@ func TestSelectionBubbleInlineAskStreamingAndClickableAnnotation(t *testing.T) {
 	if !app.AnswerBubbleOpen.Peek() {
 		t.Fatalf("expected clicking annotated text to open answer bubble; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("问："+question) || !tt.HasText(chunk2) {
-		t.Fatalf("expected answer bubble content on annotation click, got %q", tt.Texts())
+	if !tt.HasText("问："+question) || !tt.HasText(chunk1) || !tt.HasText(chunk2) {
+		t.Fatalf("expected answer bubble content, got %q", tt.Texts())
+	}
+	if !tt.HasText("继续提问") || !tt.HasText("转为分支") || !tt.HasText("删除") {
+		t.Fatalf("expected answer bubble actions, got %q", tt.Texts())
 	}
 
-	// --- Part 6: 继续提问 switches into inline ask pre-attached to same quote; Esc dismisses ---
+	// --- Part 5: 继续提问 closes the bubble, reattaches quote, opens & focuses SideChat ---
 	if err := tt.Click("继续提问"); err != nil {
 		t.Fatalf("click 继续提问: %v", err)
 	}
@@ -233,25 +244,54 @@ func TestSelectionBubbleInlineAskStreamingAndClickableAnnotation(t *testing.T) {
 	if app.AnswerBubbleOpen.Peek() {
 		t.Fatal("expected answer bubble closed after 继续提问")
 	}
-	if !app.SelectionBubbleAsk.Peek() || app.SelectedQuote.Peek() != "缩放因子" {
-		t.Fatalf("expected inline ask pre-attached to quote, ask=%v quote=%q", app.SelectionBubbleAsk.Peek(), app.SelectedQuote.Peek())
+	if !app.RightPanelOpen.Peek() || app.RightPanelTab.Peek() != uiapp.RightTabQuickAsk {
+		t.Fatalf("expected right SideChat open after 继续提问, open=%v tab=%d", app.RightPanelOpen.Peek(), app.RightPanelTab.Peek())
 	}
-	if app.RightPanelOpen.Peek() {
-		t.Fatal("继续提问 must not open the right panel")
+	if app.SelectedQuote.Peek() != "缩放因子" {
+		t.Fatalf("expected quote re-attached after 继续提问, got %q", app.SelectedQuote.Peek())
 	}
-	tt.Key(0, ui.KeyEscape)
+	if app.SelectionPillOpen.Peek() {
+		t.Fatal("expected floating pill dismissed after 继续提问 handoff")
+	}
+	followQ := "继续追问缩放因子的取值"
+	tt.Type(followQ)
 	tt.Frame()
-	if app.SelectedQuote.Peek() != "" || app.SelectionBubbleAsk.Peek() {
-		t.Fatalf("expected Esc to dismiss selection bubble, quote=%q ask=%v", app.SelectedQuote.Peek(), app.SelectionBubbleAsk.Peek())
+	if app.QuickAskDraft.Peek() != followQ {
+		t.Fatalf("expected SideChat input focused after 继续提问, got draft %q", app.QuickAskDraft.Peek())
 	}
+	app.QuickAskDraft.Set("")
+	tt.Frame()
 
-	// --- Part 7: Multiple QAs on same quote group in answer bubble; deleting removes highlight ---
+	// Close SideChat so answer bubble actions are unambiguous, then verify × and Esc close it.
+	app.RightPanelOpen.Set(false)
+	tt.Frame()
 	if !clickAccessLink(tt, "缩放因子") {
 		t.Fatal("expected annotated lesson link to reopen answer bubble")
 	}
 	tt.Frame()
 	if !app.AnswerBubbleOpen.Peek() {
 		t.Fatal("expected answer bubble reopened")
+	}
+	if err := tt.Click("×"); err != nil {
+		t.Fatalf("click × on answer bubble: %v", err)
+	}
+	tt.Frame()
+	if app.AnswerBubbleOpen.Peek() {
+		t.Fatal("expected answer bubble dismissed by ×")
+	}
+
+	// --- Part 6: Multiple QAs on same quote group in answer bubble; deleting removes highlight ---
+	if !clickAccessLink(tt, "缩放因子") {
+		t.Fatal("expected annotated lesson link to reopen answer bubble for grouping")
+	}
+	tt.Frame()
+	if !app.AnswerBubbleOpen.Peek() {
+		t.Fatal("expected answer bubble reopened")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.AnswerBubbleOpen.Peek() {
+		t.Fatal("expected Escape to dismiss answer bubble")
 	}
 
 	qa2, err := st.CreateQuickAsk(ctx, model.QuickAsk{
@@ -275,6 +315,10 @@ func TestSelectionBubbleInlineAskStreamingAndClickableAnnotation(t *testing.T) {
 		t.Fatalf("ListQuickAsks second: %v", err)
 	}
 	app.QuickAsks.Set(items)
+	tt.Frame()
+	if !clickAccessLink(tt, "缩放因子") {
+		t.Fatal("expected annotated lesson link to reopen grouped answer bubble")
+	}
 	tt.Frame()
 	waitUntil(t, tt, "grouped second QA shown in answer bubble", func() bool {
 		return tt.HasText("2 条提问") && tt.HasText("第二个问题：缩放因子具体取多少？")

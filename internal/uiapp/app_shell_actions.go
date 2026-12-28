@@ -31,7 +31,7 @@ func (a *App) renderStatusBar() {
 				return msg
 			}
 			if a.ViewMode.Get() == ViewModeTree {
-				return i18n.T("奇数章排在上方、偶数章排在下方 · 拖拽平移 · 滚轮缩放")
+				return i18n.T("主干竖向延伸 · 章节左右交替生长 · 拖拽平移 · 滚轮缩放")
 			}
 			c := a.ActiveCourse.Get()
 			if c.ID == "" {

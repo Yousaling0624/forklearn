@@ -191,13 +191,25 @@ func computeFitTransform(layout tree.Layout, w, h float32) (panX, panY, zoom flo
 	if zoom > 1.0 {
 		zoom = 1.0
 	}
-	zoom = clampZoom(zoom)
+	// Prefer a comfortable readable zoom (~0.85-1.0) for tall vertical trees instead
+	// of shrinking cards to microscopic size; anchor the tree near the top-center.
+	const minReadableZoom float32 = 0.85
+	if zoom < minReadableZoom {
+		if zy < minReadableZoom && zx >= minReadableZoom {
+			zoom = minReadableZoom
+		} else {
+			zoom = clampZoom(zoom)
+		}
+	}
 
 	midX := (layout.Bounds.MinX + layout.Bounds.MaxX) / 2
-	midY := (layout.Bounds.MinY + layout.Bounds.MaxY) / 2
-	targetCenterY := padTop + availH/2
 	panX = -midX * zoom
-	panY = (targetCenterY - h/2) - midY*zoom
+	contentH := bh * zoom
+	top := padTop + (availH-contentH)/2
+	if top < padTop {
+		top = padTop
+	}
+	panY = top - h/2 - layout.Bounds.MinY*zoom
 	return panX, panY, zoom
 }
 
@@ -507,6 +519,10 @@ func (a *App) mountPainterCanvas() {
 				}
 			}
 
+			// Draw the continuous vertical central trunk spine (with accent highlight
+			// down to the active chapter's branch point) before the branch edges.
+			strokeTreeTrunk(p, layout.Trunk, toScreenX, toScreenY, zoom)
+
 			// Draw thin, delicate branching tree edges from parent to children
 			// (inactive edges first, active path edges on top).
 			for _, passActive := range []bool{false, true} {
@@ -683,6 +699,40 @@ func (a *App) mountPainterCanvas() {
 	}, func(_, _ treeWatchKey) {
 		canvasEl.Repaint()
 	})
+}
+
+// strokeTreeTrunk draws the crisp vertical central spine running down from the root,
+// an accent highlight segment down to the active chapter's branch point, and a clean end cap.
+func strokeTreeTrunk(p *ui.Painter, t tree.Trunk, toScreenX, toScreenY func(float32) float32, zoom float32) {
+	if t.BottomY <= t.TopY {
+		return
+	}
+	x := toScreenX(t.X)
+	top := toScreenY(t.TopY)
+	bottom := toScreenY(t.BottomY)
+	if bottom <= top {
+		return
+	}
+	var base ui.Path
+	base.MoveTo(x, top)
+	base.LineTo(x, bottom)
+	base.Cap(ui.RoundCap)
+	p.StrokePath(&base, 2.0, treeEdgeColor)
+
+	if t.ActiveToY > t.TopY {
+		activeBottom := toScreenY(t.ActiveToY)
+		if activeBottom > top {
+			var hi ui.Path
+			hi.MoveTo(x, top)
+			hi.LineTo(x, activeBottom)
+			hi.Cap(ui.RoundCap)
+			p.StrokePath(&hi, 2.4, macAccent)
+		}
+	}
+
+	// Subtle clean end cap at the bottom of the spine.
+	capD := clampFontSize(5*zoom, 3.6, 6.4)
+	p.Fill(ui.Rect{X: x - capD/2, Y: bottom - capD/2, W: capD, H: capD}, treeEdgeColor, capD/2)
 }
 
 // strokeTreeBranchEdge draws a smooth, organic cubic Bezier branch with round caps

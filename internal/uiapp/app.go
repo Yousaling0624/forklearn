@@ -164,6 +164,8 @@ type App struct {
 	lastPointerValid           bool
 	windowSize                 ui.Reader[ui.Size]
 	readerElement              ui.Element
+	quickAskInputElement       ui.Element
+	quickAskFocusHandled       int
 
 	// Reactive state is grouped by domain in app_state.go. The groups are embedded so
 	// existing selectors such as a.Courses and a.SearchOpen remain unchanged.
@@ -591,9 +593,6 @@ func (a *App) View() {
 	ui.Watch(a.ViewMode.Get, func(mode, prev int) {
 		if mode != prev {
 			a.StatusMessage.Set("")
-			if a.SelectionBubbleStreaming.Peek() {
-				a.CancelQuickAskStream()
-			}
 			a.ClearSelection()
 			a.CloseAnswerBubble()
 		}
