@@ -16,7 +16,7 @@
 ## 核验产物
 
 ```powershell
-Get-AuthenticodeSignature .\forklearn-setup-0.1.0-amd64.exe |
+Get-AuthenticodeSignature .\forklearn-setup-0.1.1-amd64.exe |
   Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
 ```
 

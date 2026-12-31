@@ -36,7 +36,7 @@ func main() {
 	}
 
 	mygo.App.SetName("ForkLearn")
-	mygo.App.SetVersion("0.1.0")
+	mygo.App.SetVersion("0.1.1")
 
 	cfgMgr, err := config.NewDefaultManager()
 	if err != nil {

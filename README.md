@@ -56,11 +56,11 @@ go tool mygo build -platform windows/amd64  # 构建 Windows 安装包与可执�
 ```text
 dist/windows-amd64/
 ├── ForkLearn.exe
-└── forklearn-setup-0.1.0-amd64.exe
+└── forklearn-setup-0.1.1-amd64.exe
 dist/linux-amd64/
-├── forklearn-0.1.0-linux-amd64.tar.gz
-├── forklearn_0.1.0_amd64.deb
-└── forklearn-0.1.0-1.x86_64.rpm
+├── forklearn-0.1.1-linux-amd64.tar.gz
+├── forklearn_0.1.1_amd64.deb
+└── forklearn-0.1.1-1.x86_64.rpm
 ```
 
 应用名称、标识符、版本与图标在 [mygo.json](mygo.json) 中配置（图标见 `resources/icon.png`）。

@@ -414,7 +414,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"name":     "ForkLearn",
-		"version":  "0.1.0",
+		"version":  "0.1.1",
 		"language": string(i18n.Current()),
 		"time":     time.Now().Unix(),
 	})
@@ -1801,7 +1801,7 @@ func (s *Server) handleSelectEngine(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	settings := map[string]any{
 		"language": string(i18n.Current()),
-		"version":  "0.1.0",
+		"version":  "0.1.1",
 		"languages": []string{
 			string(i18n.LanguageZhCN),
 			string(i18n.LanguageEn),
