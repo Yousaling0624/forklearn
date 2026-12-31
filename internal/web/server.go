@@ -30,6 +30,7 @@ import (
 	"forklearn/internal/runtimeenv"
 	"forklearn/internal/store"
 	"forklearn/internal/tree"
+	"forklearn/internal/version"
 	"forklearn/resources"
 )
 
@@ -414,7 +415,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"name":     "ForkLearn",
-		"version":  "0.1.1",
+		"version":  version.Version,
 		"language": string(i18n.Current()),
 		"time":     time.Now().Unix(),
 	})
@@ -1801,7 +1802,7 @@ func (s *Server) handleSelectEngine(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	settings := map[string]any{
 		"language": string(i18n.Current()),
-		"version":  "0.1.1",
+		"version":  version.Version,
 		"languages": []string{
 			string(i18n.LanguageZhCN),
 			string(i18n.LanguageEn),

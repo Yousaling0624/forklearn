@@ -17,6 +17,7 @@ import (
 	"forklearn/internal/runtimeenv"
 	"forklearn/internal/store"
 	"forklearn/internal/uiapp"
+	"forklearn/internal/version"
 	"forklearn/internal/web"
 	"forklearn/resources"
 
@@ -36,7 +37,7 @@ func main() {
 	}
 
 	mygo.App.SetName("ForkLearn")
-	mygo.App.SetVersion("0.1.1")
+	mygo.App.SetVersion(version.Version)
 
 	cfgMgr, err := config.NewDefaultManager()
 	if err != nil {

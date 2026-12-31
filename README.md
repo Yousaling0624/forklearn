@@ -34,8 +34,8 @@
 | `forklearn_<version>_amd64.deb` / `forklearn-<version>-1.x86_64.rpm` | Debian / RPM 安装包。 |
 | `SHA256SUMS.txt` | 以上文件的 SHA-256 校验和。 |
 
-- **latest**：`main` 每次推送自动构建并更新的滚动预发布（最新安装包都在这里）。
-- **vX.Y.Z**：推送 `v*` 标签后生成的正式版本。
+- **vX.Y.Z（Latest）**：正式版本。推送到 `main` 并全部检查通过后，CI 自动递增 patch 版本（`v0.1.1` → `v0.1.2` → `v0.1.3` …）并发布为 Latest；也可手动推送 `vX.Y.Z` 标签，或在 `workflow_dispatch` 中指定版本（例如 `0.2.0`）发布。
+- 提交信息包含 `[skip release]` 时跳过自动发布；若 `HEAD` 已带有 `vX.Y.Z` 标签也不会重复发布。
 
 > Windows 安装包为未签名构建，首次运行时 SmartScreen 可能提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可。
 
@@ -63,7 +63,7 @@ dist/linux-amd64/
 └── forklearn-0.1.1-1.x86_64.rpm
 ```
 
-应用名称、标识符、版本与图标在 [mygo.json](mygo.json) 中配置（图标见 `resources/icon.png`）。
+应用名称、标识符、默认开发版本与图标在 [mygo.json](mygo.json) 中配置（图标见 `resources/icon.png`）；运行时版本统一由 `internal/version` 提供，发布构建由 CI 通过 `mygo build -version` 与 `-X forklearn/internal/version.Version=...` 注入，无需把版本号回写到 `main`。
 
 ## 目录结构
 
@@ -85,7 +85,7 @@ forklearn/
 │   ├── tree/               # 学习树布局计算
 │   └── uiapp/              # 全部原生 UI（拓扑、研读分屏、设置、导入、弹窗、主题）
 ├── docs/ui-fixes/          # 界面效果截图
-└── .github/workflows/      # CI：格式检查、vet、测试、打包并发布 Release
+└── .github/                # CI：格式检查、vet、测试、打包并自动发布正式 Release
 ```
 
 ## 持续集成与发布
@@ -93,8 +93,16 @@ forklearn/
 `.github/workflows/ci.yml` 在推送任意分支、标签与 PR 时运行：
 
 1. **Test**（windows-latest）：`gofmt` 检查、`go vet ./...`、`go tool mygo vet .`、`go test ./... -count=1`。
-2. **Build**：`go tool mygo build -platform windows/amd64,linux/amd64` 生成 Windows 安装程序/便携版与 Linux 安装包，并上传为 Actions 工件。
-3. **Release**（仅 `main` 推送与 `v*` 标签）：`main` 更新 `latest` 预发布；`v*` 标签生成正式 Release，标签版本会自动写入 `mygo.json` 与 `main.go` 后构建。
+2. **Build**：`go tool mygo build -version <version> -platform windows/amd64,linux/amd64` 生成 Windows 安装程序/便携版与 Linux 安装包（运行时版本通过 `MYGO_LDFLAGS` 注入），并上传为 Actions 工件。
+3. **Release**（仅 `main` 推送、`vX.Y.Z` 标签与 `workflow_dispatch`）：仅当 Test 与 Build 全部通过后执行，发布正式 GitHub Release 并标记为 **Latest**（非 draft、非 prerelease），自动生成包含版本元数据、自上一版本以来的提交变更、安装包校验和与安装说明的 Release Notes。
+
+### 自动版本号
+
+- `push` 到 `main`：`.github/scripts/resolve-version.sh` 拉取全部标签，取最高的 `vX.Y.Z` 语义化标签并把 patch +1（当前 `v0.1.1` → `v0.1.2` → `v0.1.3` …），在 `GITHUB_SHA` 上创建该标签并发布。
+- 跳过自动发布：提交信息包含 `[skip release]`，或 `HEAD` 已带有 `vX.Y.Z` 标签。
+- 手动升级 minor / major：推送对应 `vX.Y.Z` 标签（如 `v0.2.0`），或运行 `workflow_dispatch` 并填写 `version`（如 `0.2.0` / `v0.2.0`）；之后 `main` 的自动发布会从该标签继续递增（`v0.2.1` …）。
+- 并发保护：`main` 与 `v*` 标签的发布共用同一并发组并串行执行，进行中的发布不会被取消；其他分支与 PR 仍会取消旧构建。
+- 版本注入：`mygo build -version <version>` 决定安装包文件名与打包元数据；`MYGO_LDFLAGS="-X forklearn/internal/version.Version=<version>"` 决定桌面端与 Web 端 `/api/health`、`/api/settings` 报告的运行时版本。CI 不回写 `mygo.json` 或 `main.go`，也不会向 `main` 推送提交。
 
 ### Windows 代码签名
 

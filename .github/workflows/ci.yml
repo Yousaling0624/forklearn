@@ -5,18 +5,26 @@ on:
     branches:
       - '**'
     tags:
-      - 'v*'
+      - 'v*.*.*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: '可选：在 main 上手动指定要发布的版本（如 0.2.0 或 v0.2.0）；留空则自动递增 patch 版本'
+        required: false
+        default: ''
+        type: string
 
 # 最小权限：仅发布 Release 的 job 额外声明 contents: write。
 permissions:
   contents: read
 
-# 同一分支 / PR 有新推送时，取消仍在运行的旧构建。
+# main 与 v* 标签的发布流程共用同一个并发组，串行执行且不取消进行中的发布，
+# 避免快速连续推送时多个运行同时算出同一个版本或互相覆盖标签。
+# 其他分支 / PR 仍按 ref 分组，有新推送时取消旧构建。
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && format('release-{0}', github.repository) || format('ci-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
 
 jobs:
   test:
@@ -61,7 +69,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
-      version: ${{ steps.meta.outputs.version }}
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      prev_tag: ${{ steps.ver.outputs.prev_tag }}
+      release: ${{ steps.ver.outputs.release }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
       commit_subject: ${{ steps.meta.outputs.commit_subject }}
       commit_author: ${{ steps.meta.outputs.commit_author }}
@@ -72,6 +83,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -79,7 +92,17 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Resolve version, commit metadata and signing certificate
+      - name: Resolve release version
+        id: ver
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DISPATCH_VERSION: ${{ github.event.inputs.version || '' }}
+        run: bash .github/scripts/resolve-version.sh
+
+      - name: Resolve commit metadata and signing certificate
         id: meta
         shell: pwsh
         env:
@@ -91,16 +114,6 @@ jobs:
           $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $cfg = Get-Content mygo.json -Raw -Encoding utf8 | ConvertFrom-Json
           $changed = $false
-          $version = [string]$cfg.version
-          if ("${{ github.ref_type }}" -eq "tag") {
-            $version = "${{ github.ref_name }}".TrimStart('v')
-            # 标签版本写入构建元数据（仅 CI 工作区，不回写仓库）。
-            $cfg.version = $version
-            $changed = $true
-            $main = Get-Content main.go -Raw -Encoding utf8
-            $main = $main -replace 'mygo\.App\.SetVersion\("[^"]*"\)', "mygo.App.SetVersion(`"$version`")"
-            Set-Content main.go -Value $main -Encoding utf8 -NoNewline
-          }
 
           # 代码签名证书来自仓库 Secrets（WINDOWS_CERTIFICATE = PFX 的 base64，
           # WINDOWS_CERTIFICATE_PASSWORD = PFX 密码）。未配置时跳过签名（例如 fork 的 PR）。
@@ -128,7 +141,6 @@ jobs:
 
           $subject = (git log -1 --pretty=format:%s | Out-String).Trim()
           $author = (git log -1 --pretty=format:%an | Out-String).Trim()
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "short_sha=$("${{ github.sha }}".Substring(0, 7))"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "commit_subject=$subject"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "commit_author=$author"
@@ -142,9 +154,12 @@ jobs:
         shell: pwsh
         env:
           MYGO_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          # mygo build 的 -version 只影响打包元数据；运行时代码通过 -X 注入同一个版本。
+          MYGO_LDFLAGS: "-X forklearn/internal/version.Version=${{ steps.ver.outputs.version }}"
         run: |
           $ErrorActionPreference = 'Stop'
-          go tool mygo build -o dist -platform windows/amd64,linux/amd64
+          $v = "${{ steps.ver.outputs.version }}"
+          go tool mygo build -version $v -o dist -platform windows/amd64,linux/amd64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Windows signatures
@@ -154,7 +169,7 @@ jobs:
           EXPECTED_THUMBPRINT: ${{ steps.meta.outputs.signer_thumbprint }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $v = "${{ steps.meta.outputs.version }}"
+          $v = "${{ steps.ver.outputs.version }}"
           $files = @(
             "dist/windows-amd64/ForkLearn.exe",
             "dist/windows-amd64/forklearn-setup-$v-amd64.exe"
@@ -178,7 +193,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $v = "${{ steps.meta.outputs.version }}"
+          $v = "${{ steps.ver.outputs.version }}"
           $win = "dist/windows-amd64"
           $linux = "dist/linux-amd64"
 
@@ -220,7 +235,7 @@ jobs:
       - name: Upload packages
         uses: actions/upload-artifact@v7
         with:
-          name: forklearn-packages-${{ steps.meta.outputs.version }}-${{ github.run_number }}
+          name: forklearn-packages-${{ steps.ver.outputs.version }}-${{ github.run_number }}
           path: |
             dist/*.exe
             dist/*.zip
@@ -232,15 +247,14 @@ jobs:
           retention-days: 14
 
   release:
-    name: 发布 Release
+    name: 发布正式 Release
     needs: build
-    # main 推送 / 手动触发更新 latest 预发布；v* 标签生成正式版本。
-    if: >-
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    # 仅当 resolve-version.sh 判定需要发布时执行：
+    # main 推送自动递增版本、手动 vX.Y.Z 标签、或指定版本的 workflow_dispatch。
+    if: needs.build.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # 仅此 job 需要写权限（创建 / 更新 Release 及其 asset）。
+    # 仅此 job 需要写权限（创建标签 / 发布 Release 及其 asset）。
     permissions:
       contents: write
     env:
@@ -248,6 +262,11 @@ jobs:
       GH_REPO: ${{ github.repository }}
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Download packages
         uses: actions/download-artifact@v8
         with:
@@ -258,13 +277,14 @@ jobs:
       - name: Prepare release notes
         env:
           VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          PREV_TAG: ${{ needs.build.outputs.prev_tag }}
           SHORT_SHA: ${{ needs.build.outputs.short_sha }}
           COMMIT_SUBJECT: ${{ needs.build.outputs.commit_subject }}
           COMMIT_AUTHOR: ${{ needs.build.outputs.commit_author }}
           BUILD_TIME_CST: ${{ needs.build.outputs.build_time_cst }}
           BUILD_TIME_UTC: ${{ needs.build.outputs.build_time_utc }}
           RUN_NUMBER: ${{ github.run_number }}
-          REF_NAME: ${{ github.ref_name }}
           SIGNED: ${{ needs.build.outputs.signed }}
           SIGNER_THUMBPRINT: ${{ needs.build.outputs.signer_thumbprint }}
         run: |
@@ -277,21 +297,30 @@ jobs:
           # 构建在 Windows 上完成，校验和文件为 CRLF；统一为 LF 再发布。
           tr -d '\r' < dist/SHA256SUMS.txt > dist/SHA256SUMS.txt.tmp
           mv dist/SHA256SUMS.txt.tmp dist/SHA256SUMS.txt
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            TITLE="ForkLearn $REF_NAME"
-            CHANNEL_LINE="正式版本（tag \`$REF_NAME\`）。"
-          else
-            TITLE="ForkLearn latest（main 自动构建）"
-            CHANNEL_LINE="滚动预发布：main 每次推送自动更新，旧安装包会被替换。"
-          fi
+
           REPO_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           RUN_URL="$REPO_URL/actions/runs/$GITHUB_RUN_ID"
           COMMIT_URL="$REPO_URL/commit/$GITHUB_SHA"
+          TITLE="ForkLearn $TAG"
+
+          if [ -n "$PREV_TAG" ]; then
+            LOG_RANGE="$PREV_TAG..$GITHUB_SHA"
+            COMPARE_URL="$REPO_URL/compare/$PREV_TAG...$TAG"
+          else
+            LOG_RANGE="$GITHUB_SHA"
+            COMPARE_URL=""
+          fi
+          CHANGELOG="$(git log --no-merges --pretty=format:"- %s ([%h]($REPO_URL/commit/%H)) — %an" "$LOG_RANGE" || true)"
+          if [ -z "$CHANGELOG" ]; then
+            CHANGELOG="- 无新增提交。"
+          fi
+
           {
             printf '## %s\n\n' "$TITLE"
-            printf '%s\n\n' "$CHANNEL_LINE"
+            printf 'ForkLearn 正式版本（标签 `%s`）。\n\n' "$TAG"
             printf '| 项目 | 值 |\n|---|---|\n'
             printf '| 版本 | %s |\n' "$VERSION"
+            printf '| 标签 | `%s` |\n' "$TAG"
             printf '| Commit | [`%s`](%s) %s |\n' "$SHORT_SHA" "$COMMIT_URL" "$COMMIT_SUBJECT"
             printf '| 作者 | %s |\n' "$COMMIT_AUTHOR"
             printf '| 构建时间 | %s / %s |\n' "$BUILD_TIME_CST" "$BUILD_TIME_UTC"
@@ -300,6 +329,12 @@ jobs:
               printf '| Windows 代码签名 | 已签名（Authenticode + RFC 3161 时间戳），证书指纹 `%s` |\n\n' "$SIGNER_THUMBPRINT"
             else
               printf '| Windows 代码签名 | 未签名（仓库未配置 `WINDOWS_CERTIFICATE` / `WINDOWS_CERTIFICATE_PASSWORD` Secrets） |\n\n'
+            fi
+            printf '### 更新内容\n\n'
+            if [ -n "$PREV_TAG" ]; then
+              printf '自 `%s` 以来的变更（[完整对比](%s)）：\n\n%s\n\n' "$PREV_TAG" "$COMPARE_URL" "$CHANGELOG"
+            else
+              printf '首个版本，包含以下提交：\n\n%s\n\n' "$CHANGELOG"
             fi
             printf '### 安装包\n\n'
             printf '| 文件 | 大小 | SHA-256 |\n|---|---|---|\n'
@@ -322,61 +357,61 @@ jobs:
           } > release-notes.md
           cat release-notes.md
 
-      - name: Publish latest pre-release (main)
-        if: github.ref == 'refs/heads/main'
+      - name: Create tag and publish formal release
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
-          FILES=(dist/*.exe dist/*.zip dist/*.tar.gz dist/*.deb dist/*.rpm dist/SHA256SUMS.txt)
-          if gh release view latest > /dev/null 2>&1; then
-            gh release edit latest --prerelease --title "ForkLearn latest" --notes-file release-notes.md
-          else
-            gh release create latest --prerelease --title "ForkLearn latest" --notes-file release-notes.md --target "$GITHUB_SHA"
-          fi
-          gh release upload latest "${FILES[@]}" --clobber
+          : "${TAG:?缺少发布标签}"
+          VERSION="${VERSION:-${TAG#v}}"
 
-          # 只保留本次构建的安装包，避免 latest Release 堆满历史文件。
-          find dist -maxdepth 1 -type f -printf '%f\n' | sort > "$RUNNER_TEMP/current-assets.txt"
-          gh release view latest --json assets --jq '.assets[].name' | while IFS= read -r asset; do
-            if ! grep -qxF "$asset" "$RUNNER_TEMP/current-assets.txt"; then
-              gh release delete-asset latest "$asset" --yes
+          # 标签必须指向本次构建的提交：已存在则校验，不存在则创建。
+          remote_tags="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+          if [ -n "$remote_tags" ]; then
+            remote_commit="$(printf '%s\n' "$remote_tags" | awk '$2 ~ /\^\{\}$/ { print $1; exit }')"
+            if [ -z "$remote_commit" ]; then
+              remote_commit="$(printf '%s\n' "$remote_tags" | awk 'NR==1 { print $1 }')"
             fi
-          done
-
-      - name: Publish tag release
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          set -euo pipefail
-          TAG_NAME="$GITHUB_REF_NAME"
-          FILES=(dist/*.exe dist/*.zip dist/*.tar.gz dist/*.deb dist/*.rpm dist/SHA256SUMS.txt)
-          if gh release view "$TAG_NAME" > /dev/null 2>&1; then
-            gh release edit "$TAG_NAME" --title "ForkLearn $TAG_NAME" --notes-file release-notes.md
+            if [ "$remote_commit" != "$GITHUB_SHA" ]; then
+              echo "::error::标签 $TAG 已存在并指向 $remote_commit，与当前提交 $GITHUB_SHA 不一致，拒绝覆盖。" >&2
+              exit 1
+            fi
+            echo "标签 $TAG 已存在于 $remote_commit"
           else
-            gh release create "$TAG_NAME" --verify-tag --title "ForkLearn $TAG_NAME" --notes-file release-notes.md
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
+            echo "已创建标签 $TAG -> $GITHUB_SHA"
           fi
-          gh release upload "$TAG_NAME" "${FILES[@]}" --clobber
 
+          FILES=(dist/*.exe dist/*.zip dist/*.tar.gz dist/*.deb dist/*.rpm dist/SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "ForkLearn $TAG" --notes-file release-notes.md --latest --prerelease=false --draft=false
+          else
+            gh release create "$TAG" --verify-tag --latest --title "ForkLearn $TAG" --notes-file release-notes.md
+          fi
+          gh release upload "$TAG" "${FILES[@]}" --clobber
+
+          # 只保留本次构建的安装包，避免重复发布时残留旧文件。
           find dist -maxdepth 1 -type f -printf '%f\n' | sort > "$RUNNER_TEMP/current-assets.txt"
-          gh release view "$TAG_NAME" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+          gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
             if ! grep -qxF "$asset" "$RUNNER_TEMP/current-assets.txt"; then
-              gh release delete-asset "$TAG_NAME" "$asset" --yes
+              gh release delete-asset "$TAG" "$asset" --yes
             fi
           done
 
       - name: Write release summary
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
           REPO_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            RELEASE_TAG="$GITHUB_REF_NAME"
-          else
-            RELEASE_TAG="latest"
-          fi
-          RELEASE_URL="$REPO_URL/releases/tag/$RELEASE_TAG"
-          DOWNLOAD_BASE="$REPO_URL/releases/download/$RELEASE_TAG"
+          RELEASE_URL="$REPO_URL/releases/tag/$TAG"
+          DOWNLOAD_BASE="$REPO_URL/releases/download/$TAG"
           {
-            echo "## 🚀 Release 已发布"
+            echo "## 🚀 正式版本 $TAG 已发布"
             echo ""
-            echo "- Release 页面：[$RELEASE_TAG]($RELEASE_URL)"
+            echo "- Release 页面：[$TAG]($RELEASE_URL)"
             echo "- 安装包直链："
             for FILE in $(find dist -maxdepth 1 -type f -printf '%f\n' | sort); do
               echo "  - [$FILE]($DOWNLOAD_BASE/$FILE)"
