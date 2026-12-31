@@ -99,8 +99,8 @@ forklearn/
 ### 自动版本号
 
 - `push` 到 `main`：`.github/scripts/resolve-version.sh` 拉取全部标签，取最高的 `vX.Y.Z` 语义化标签并把 patch +1（当前 `v0.1.1` → `v0.1.2` → `v0.1.3` …），在 `GITHUB_SHA` 上创建该标签并发布。
-- 跳过自动发布：提交信息包含 `[skip release]`，或 `HEAD` 已带有 `vX.Y.Z` 标签。
-- 手动升级 minor / major：推送对应 `vX.Y.Z` 标签（如 `v0.2.0`），或运行 `workflow_dispatch` 并填写 `version`（如 `0.2.0` / `v0.2.0`）；之后 `main` 的自动发布会从该标签继续递增（`v0.2.1` …）。
+- 跳过自动发布：提交标题或正文包含 `[skip release]`，或 `HEAD` 已带有 `vX.Y.Z` 标签。
+- 手动升级 minor / major：推送对应 `vX.Y.Z` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`），或运行 `workflow_dispatch` 并填写 `version`（如 `0.2.0` / `v0.2.0`）；之后 `main` 的自动发布会从该标签继续递增（`v0.2.1` …）。
 - 并发保护：`main` 与 `v*` 标签的发布共用同一并发组并串行执行，进行中的发布不会被取消；其他分支与 PR 仍会取消旧构建。
 - 版本注入：`mygo build -version <version>` 决定安装包文件名与打包元数据；`MYGO_LDFLAGS="-X forklearn/internal/version.Version=<version>"` 决定桌面端与 Web 端 `/api/health`、`/api/settings` 报告的运行时版本。CI 不回写 `mygo.json` 或 `main.go`，也不会向 `main` 推送提交。
 
